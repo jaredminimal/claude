@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.11.0
+// @version        9.12.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -489,8 +489,9 @@
                     <div class="sec">Step 4: Speed &amp; Limits</div>
                     <label class="fl">Delay between pages: <span id="asl-dl">1.5</span>s</label>
                     <input type="range" id="asl-spd" min="1" max="20" value="1.5" step="0.5">
-                    <label class="fl">Pages to search</label>
+                    <label class="fl">How many loads to crawl</label>
                     <input type="number" id="asl-mp" min="1" max="5000" value="500">
+                    <p style="font-size:11px;color:#999;margin:-6px 0 6px">FetLife loads more people as you scroll. One load is roughly 20 profiles, so 50 loads is about 1,000 people. The page keeps everything on screen, so very large numbers make the tab slow.</p>
                     <button class="asl-b" id="asl-go">Start Search</button>
                     <div id="asl-status"></div>
                 </div>
@@ -865,6 +866,10 @@
             endPage: endPage,
             batch: batch,
             scanned: 0,
+            // A "load" is one batch of profiles: a turned page on a paging
+            // list, or one lot that appeared when the page grew.
+            loads: 0,
+            loadsWanted: pagesToSearch,
             active: true,
         };
         saveState(searchState);
@@ -900,98 +905,174 @@
         return true;
     }
 
+    // Take the profiles out of a set of cards and store the ones that match.
+    // Shared by both crawl modes, so a page that grows and a page that turns
+    // record a profile exactly the same way.
+    async function harvestCards(cards, s) {
+        const profiles = [];
+        for (const card of cards) {
+            const p = parseCard(card);
+            if (p) profiles.push(p);
+        }
+        if (!profiles.length) return { profiles, added: 0 };
+
+        const existing = await dbGetNicknames();
+        const seen = await dbGetSeenNicknames();
+        const newResults = [];
+        const now = Date.now();
+        let idx = 0;
+        for (const p of profiles) {
+            s.scanned++;
+            if (matchesFilter(p, s.params) && !existing.has(p.nickname) && !seen.has(p.nickname)) {
+                p.batch = s.batch;
+                p.batchPages = s.startPage + '-' + s.endPage;
+                p.foundAt = now + idx++;   // preserve the order they appeared in
+                newResults.push(p);
+                existing.add(p.nickname);
+            }
+        }
+        if (newResults.length > 0) {
+            // Convert avatar URLs to base64 so they never expire
+            await Promise.all(newResults.map(async (p) => {
+                if (p.avatar && !p.avatar.startsWith('data:')) {
+                    const b64 = await fetchImageAsBase64(p.avatar);
+                    if (b64) p.avatar = b64;
+                }
+            }));
+            await dbPutResults(newResults);
+            await dbAddSeenNicknames(newResults.map(r => r.nickname));
+        }
+        return { profiles, added: newResults.length };
+    }
+
+    function memberCards() {
+        return document.querySelectorAll('[data-member-card]');
+    }
+
+    // FetLife's kinksters pages stopped paging and now load more as you reach
+    // the bottom (2026-12). There is no second page to navigate to there, so
+    // growing this one IS the crawl. Returns how many cards appeared.
+    async function growPage(waitMs) {
+        const before = memberCards().length;
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+            // Most lazy lists watch a marker near the bottom and load when it
+            // ENTERS the viewport. Scrolling down and staying there fires that
+            // once and never again, so step away and come back each time.
+            window.scrollBy(0, -600);
+            await sleep(150);
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            await sleep(450);
+            const now = memberCards().length;
+            if (now > before) return now - before;
+        }
+        return 0;
+    }
+
     function scrapCurrentPageAndContinue() {
         const s = getSavedState();
         if (!s || !s.active) return;
+        waitForCards(() => {
+            runCrawl().catch(e => {
+                console.error('[ASL] Crawl failed:', e);
+                const live = getSavedState();
+                if (live) haltCrawl(live, 'The crawl stopped on an error: ' + e.message);
+            });
+        });
+    }
 
-        const pageNum = getCurrentPageNumber();
-        console.log('[ASL] Scraping page', pageNum);
+    // One loop for both shapes of page. It harvests whatever is rendered, then
+    // asks the page to grow. A page that grows is crawled by scrolling and
+    // never navigates; a page that does not is crawled by turning to the next
+    // one, which is how this always worked.
+    async function runCrawl() {
+        let harvested = 0;     // cards already taken from the page on screen
 
-        waitForCards(async function(cards) {
-            const profiles = [];
-            for (const card of cards) {
-                const p = parseCard(card);
-                if (p) profiles.push(p);
+        while (true) {
+            const s = getSavedState();
+            if (!s || !s.active) return;
+            const pageNum = getCurrentPageNumber();
+
+            const all = [...memberCards()];
+            if (!all.length) {
+                await finishCrawl(s, pageNum);
+                return;
             }
 
-            console.log('[ASL] Found', profiles.length, 'profiles on page', pageNum);
+            const fresh = all.slice(harvested);
+            harvested = all.length;
 
-            if (profiles.length === 0) {
-                s.active = false;
+            if (fresh.length) {
+                const { profiles } = await harvestCards(fresh, s);
+                // Two identical batches running means nothing is advancing.
+                const fp = pageFingerprint(profiles);
+                if (s.lastFingerprint && s.lastFingerprint === fp) {
+                    haltCrawl(s,
+                        'Stopped on page ' + pageNum + ': FetLife served the same ' +
+                        profiles.length + ' people again, so its page links are not ' +
+                        'advancing. The address was ' + window.location.href);
+                    return;
+                }
+                // Different people after a page turn: this list really does
+                // page, so it never needs asking to grow again.
+                if (s.lastFingerprint && s.lastFingerprint !== fp) s.paged = true;
+                s.lastFingerprint = fp;
+                s.loads = (s.loads || 0) + 1;
                 saveState(s);
+
+                const totalCount = await dbGetCount();
                 const prog = getProgress();
                 prog.lastPageCrawled = pageNum;
                 saveProgress(prog);
-                removeCrawlBanner();
-                onPhase1Complete(s);
-                return;
-            }
+                updateCrawlBanner(s, totalCount, pageNum, all.length);
+                console.log('[ASL] Load', s.loads, ':', fresh.length, 'cards,',
+                            totalCount, 'total matches,', s.scanned, 'scanned.');
 
-            // A gate names what is blocking it. Walking the same page 500
-            // times is not a crawl, and finding nobody new is not the reason
-            // to say so - serving the same people twice is.
-            const fp = pageFingerprint(profiles);
-            if (s.lastFingerprint && s.lastFingerprint === fp) {
-                haltCrawl(s,
-                    'Stopped on page ' + pageNum + ': FetLife served the same ' +
-                    profiles.length + ' people again, so its page links are not ' +
-                    'advancing. The address was ' + window.location.href);
-                return;
-            }
-            s.lastFingerprint = fp;
-
-            const existing = await dbGetNicknames();
-            const seen = await dbGetSeenNicknames();
-            const params = s.params;
-            const newResults = [];
-            const now = Date.now();
-            let idx = 0;
-            for (const p of profiles) {
-                s.scanned++;
-                if (matchesFilter(p, params) && !existing.has(p.nickname) && !seen.has(p.nickname)) {
-                    p.batch = s.batch;
-                    p.batchPages = s.startPage + '-' + s.endPage;
-                    p.foundAt = now + idx++; // Preserve page order within same timestamp
-                    newResults.push(p);
-                    existing.add(p.nickname);
+                if (s.loads >= s.loadsWanted) {
+                    await finishCrawl(s, pageNum);
+                    return;
                 }
             }
-            if (newResults.length > 0) {
-                // Convert avatar URLs to base64 so they never expire
-                await Promise.all(newResults.map(async (p) => {
-                    if (p.avatar && !p.avatar.startsWith('data:')) {
-                        const b64 = await fetchImageAsBase64(p.avatar);
-                        if (b64) p.avatar = b64;
-                    }
-                }));
-                await dbPutResults(newResults);
-                await dbAddSeenNicknames(newResults.map(r => r.nickname));
-            }
-            const totalCount = await dbGetCount();
 
-            s.currentPage = pageNum + 1;
-            saveState(s);
-            const prog = getProgress();
-            prog.lastPageCrawled = pageNum;
-            saveProgress(prog);
-
-            updateCrawlBanner(s, totalCount, pageNum);
-            console.log('[ASL] Page', pageNum, ':', newResults.length, 'new matches.', totalCount, 'total matches.', s.scanned, 'scanned.');
-
-            if (pageNum >= s.endPage) {
-                s.active = false;
+            // Ask the page for more before giving up on it. Once a list has
+            // been seen to page, stop asking - and probe briefly until it has
+            // been seen to grow, so a paging crawl is not slowed by the question.
+            const added = (s.paged && !s.grew) ? 0 : await growPage(s.grew ? 8000 : 4000);
+            if (added) {
+                // Proven: this page grows. From here on, a page that stops
+                // growing is the end of the list, not a page to turn.
+                s.grew = true;
                 saveState(s);
-                removeCrawlBanner();
-                onPhase1Complete(s);
+                await sleep(s.params.delay);
+                continue;
+            }
+
+            // It will not grow.
+            if (s.grew) {
+                await finishCrawl(s, pageNum);
                 return;
             }
-
-            const nextURL = nextPageHref(pageNum + 1) || (s.baseURL + '?page=' + (pageNum + 1));
-            console.log('[ASL] Next page in', s.params.delay/1000, 'seconds:', nextURL);
+            // It never grew, so it is a list that pages. Turn to the next one.
+            const nextURL = nextPageHref(pageNum + 1) ||
+                            (s.baseURL + '?page=' + (pageNum + 1));
+            s.currentPage = pageNum + 1;
+            saveState(s);
+            console.log('[ASL] Next page in', s.params.delay / 1000, 'seconds:', nextURL);
             window._aslNavTimer = setTimeout(() => {
                 window.location.href = nextURL;
             }, s.params.delay);
-        });
+            return;   // this page is done; the next load picks the crawl up
+        }
+    }
+
+    async function finishCrawl(s, pageNum) {
+        s.active = false;
+        saveState(s);
+        const prog = getProgress();
+        prog.lastPageCrawled = pageNum;
+        saveProgress(prog);
+        removeCrawlBanner();
+        onPhase1Complete(s);
     }
 
     // Called when Phase 1 (page crawling) finishes
@@ -1080,18 +1161,17 @@
         banner.className = 'asl-crawl-banner';
         banner.id = 'asl-crawl-banner';
         banner.innerHTML = `
-            <span id="asl-banner-text">ASL Search ${s.batch || ''} — Page ${getCurrentPageNumber()} of ${s.startPage || '?'}-${s.endPage || '?'} — ${count} matches so far...</span>
+            <span id="asl-banner-text">ASL Search ${s.batch || ''} — starting — ${count} matches so far...</span>
             <button id="asl-banner-stop">Stop Search</button>
         `;
         document.body.prepend(banner);
         document.getElementById('asl-banner-stop').addEventListener('click', stopCrawl);
     }
 
-    function updateCrawlBanner(s, totalMatches, pageNum) {
+    function updateCrawlBanner(s, totalMatches, pageNum, onPage) {
         const el = document.getElementById('asl-banner-text');
         if (el) {
-            const where = (window.location.href.match(/[?&]page=\d+/) || ['no page= in the address'])[0];
-            el.textContent = `ASL Search ${s.batch || ''} — Page ${pageNum} of ${s.startPage || '?'}-${s.endPage || '?'} (${where}) — ${totalMatches} matches / ${s.scanned} scanned — Next page in ${s.params.delay/1000}s...`;
+            el.textContent = `ASL Search ${s.batch || ''} — Load ${s.loads || 0} of ${s.loadsWanted || '?'} (${onPage || 0} profiles on this page) — ${totalMatches} matches / ${s.scanned} scanned...`;
         }
     }
 

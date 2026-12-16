@@ -120,3 +120,60 @@ export function ringProfilePage(p) {
 }
 
 export const ringByNick = n => RING.find(p => p.nick === n);
+
+// ---------------------------------------------------------------------------
+// The kinksters page as FetLife serves it since 2026-12: no pager, no Next
+// link, ?page= ignored, and more people appended as you reach the bottom.
+// The appending is done by a real inline script so the page grows the way the
+// live one does, in response to actual scrolling.
+// ---------------------------------------------------------------------------
+export const SCROLL_BATCH = 8;
+
+function cardHtml(p) {
+  return `
+    <div data-member-card="${p.nick}">
+      <a href="/${p.nick}"><img src="${picUrl(p, 160)}" alt=""></a>
+      <a href="/${p.nick}">${p.nick}</a>
+      <span>${p.age}${p.gender} ${p.role}</span>
+      <a href="/p/united-states/arizona/${p.city.toLowerCase()}">${p.city}</a>
+    </div>`;
+}
+
+export function infiniteKinkstersPage() {
+  const data = PROFILES.map(p => ({
+    nick: p.nick, age: p.age, gender: p.gender, role: p.role, city: p.city,
+    pic: picUrl(p, 160),
+  }));
+  return `<!doctype html><html><head><title>Kinksters</title></head><body>
+    <header><img src="${HEADER_PIC}" alt="you"></header>
+    <main id="list">${PROFILES.slice(0, SCROLL_BATCH).map(cardHtml).join('\n')}</main>
+    <div style="height:1200px"></div>
+    <div id="sentinel" style="height:40px">loading more...</div>
+    <script>
+      window.__ALL = ${JSON.stringify(data)};
+      window.__shown = ${SCROLL_BATCH};
+      window.__loads = 1;
+      function appendMore() {
+        if (window.__shown >= window.__ALL.length) return;
+        const next = window.__ALL.slice(window.__shown, window.__shown + ${SCROLL_BATCH});
+        window.__shown += next.length;
+        window.__loads++;
+        const list = document.getElementById('list');
+        for (const p of next) {
+          const d = document.createElement('div');
+          d.setAttribute('data-member-card', p.nick);
+          d.innerHTML = '<a href="/' + p.nick + '"><img src="' + p.pic + '" alt=""></a>' +
+                        '<a href="/' + p.nick + '">' + p.nick + '</a>' +
+                        '<span>' + p.age + p.gender + ' ' + p.role + '</span>' +
+                        '<a href="/p/united-states/arizona/' + p.city.toLowerCase() + '">' + p.city + '</a>';
+          list.appendChild(d);
+        }
+      }
+      // Load more a moment after the bottom comes into view, the way a real
+      // lazy list does - never instantly, so the crawl has to wait for it.
+      new IntersectionObserver(function (entries) {
+        if (entries.some(e => e.isIntersecting)) setTimeout(appendMore, 250);
+      }).observe(document.getElementById('sentinel'));
+    <\/script>
+  </body></html>`;
+}

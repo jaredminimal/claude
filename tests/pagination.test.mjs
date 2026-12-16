@@ -48,14 +48,17 @@ await ctx.route('**://*fetlife.com/**', async route => {
   if (u.pathname.includes('/kinksters')) {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
-    // The defect: every request answers with page one.
+    // 'infinite' is FetLife as it is now: one page that grows as you scroll.
+    if (MODE === 'infinite')
+      return route.fulfill({ status:200, contentType:'text/html', body:M.infiniteKinkstersPage() });
+    // 'broken' is a paging page that stopped honouring ?page=.
     const give = MODE === 'broken' ? 1 : asked;
     return route.fulfill({ status:200, contentType:'text/html', body:M.kinkstersPage(give) });
   }
   return route.fulfill({ status:200, contentType:'text/html', body:'<html><body>ok</body></html>' });
 });
 await ctx.addInitScript({ content: WRAPPED });
-async function crawl(mode) {
+async function crawl(mode, loads) {
   MODE = mode; served = [];
   const page = await ctx.newPage();
   await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
@@ -63,10 +66,11 @@ async function crawl(mode) {
   // Click through the DOM: in the scrolled panel the speed slider overlaps the
   // button, and the gesture is not what this test is about.
   await page.evaluate(() => document.getElementById('asl-btn').click());
+  await page.evaluate(n => { window.__loadLimit = n; }, loads || 500);
   await page.evaluate(() => {
     localStorage.removeItem('asl_search_state');
     document.getElementById('asl-spd').value = '1';
-    document.getElementById('asl-mp').value = '500';
+    document.getElementById('asl-mp').value = String(window.__loadLimit || 500);
     document.getElementById('asl-activity').value = '0';
     document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
   });
@@ -83,8 +87,13 @@ async function crawl(mode) {
     if (state && !state.active) break;
     await page.waitForTimeout(800);
   }
+  const stored = await page.evaluate(async () => {
+    const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
+    const rows = await new Promise(r => { const t = db.transaction('results','readonly').objectStore('results').getAll(); t.onsuccess = () => r(t.result); });
+    db.close(); return rows.length;
+  }).catch(() => -1);
   await page.close();
-  return { ...state, served: served.slice() };
+  return { ...state, served: served.slice(), stored };
 }
 
 console.log('\nPAGINATION');
@@ -105,6 +114,19 @@ ok('a healthy site is crawled right through', working.served.length >= 4,
 ok('and finishes normally, with no halt banner',
    !working.active && !/served the same/.test(working.banner) &&
    /Done!/.test(working.status), working.status.slice(0, 120));
+
+// The page FetLife actually serves now: no pager, no next link, ?page= ignored,
+// more people appended as the bottom comes into view. Crawling it means
+// scrolling, and never navigating.
+const infinite = await crawl('infinite', 10);
+ok('an infinite-scroll page is crawled by scrolling, without navigating',
+   infinite.served.length === 1, 'requested the page ' + infinite.served.length + ' times');
+ok('and everyone on it is collected, not just the first screenful',
+   infinite.stored === M.PROFILES.length,
+   infinite.stored + ' of ' + M.PROFILES.length + ' stored');
+ok('it finishes on its own when the page stops growing',
+   !infinite.active && /Done!/.test(infinite.status), infinite.status.slice(0, 120));
+ok('with no halt banner', !/served the same/.test(infinite.banner), infinite.banner.slice(0, 120));
 
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));

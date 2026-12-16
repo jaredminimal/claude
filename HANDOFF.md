@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.11.0**, working tree clean and pushed.
+script version **9.12.0**, working tree clean and pushed.
 
 ---
 
@@ -403,6 +403,38 @@ that paginates properly must be crawled right through and finish with "Done!".
 **Still unknown**, and it needs the user: WHETHER FetLife ignores `?page=` now,
 or the navigation was not firing at all. The build answers that question on its
 next run instead of guessing - whichever it is, the banner says so.
+
+### 7.10 FETLIFE'S KINKSTERS PAGES ARE INFINITE SCROLL NOW (2026-12-16)
+
+The answer to "stuck on page 1". FetLife replaced the pager on
+`/p/.../kinksters` with infinite scroll: no Next, no `a[rel=next]`, `?page=`
+ignored, more people appended as the bottom comes into view. §3 fact 2 -
+"the search pages only yield member cards after real page navigation" - is
+retired for these pages. There is no second page to navigate TO; growing the
+one you are on IS the crawl.
+
+Phase 1 is now ONE loop (`runCrawl`) that handles both shapes:
+
+- `harvestCards(cards, s)` stores a batch, shared by both modes, so a page
+  that grows and a page that turns record a profile identically.
+- `growPage(ms)` scrolls to the bottom to ask for more. It scrolls UP 600px
+  first each time: a lazy list keyed on its marker ENTERING the viewport fires
+  once and never again while you sit at the bottom, which cost the first run a
+  third of its profiles.
+- `s.grew` and `s.paged` learn which kind of list this is. Scrolling having
+  EVER worked is what says "a page that stops growing is the end"; a page turn
+  producing different people is what says "stop asking it to grow". Without
+  the second flag the probe cost 8 seconds on EVERY page of a paging crawl -
+  an hour over 500 pages - and it blew the browser suite's timeout, which is
+  how it was caught. First probe 4s, 8s once proven to grow.
+- "Pages to search" is now "How many loads to crawl", because a load is a
+  scroll batch (~20 profiles), not a page.
+
+`tests/pagination.test.mjs` drives three worlds in a real browser: a paging
+list, a paging list that stopped honouring `?page=` (halts and explains), and
+`mock-fetlife.infiniteKinkstersPage()` - a real inline IntersectionObserver
+appending real cards, so the crawl has to scroll for them. The last asserts
+the page is requested ONCE and all 24 people are collected.
 
 ### 7.6 The strategic question, answered 2026-09-20
 
