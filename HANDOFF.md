@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.19.0**, working tree clean and pushed.
+script version **9.19.1**, working tree clean and pushed.
 
 ---
 
@@ -689,6 +689,49 @@ haystack, not a review list. The tool was built for breadth when what is wanted
 is a short, current, reviewable list. Tighter searches — narrow age band, one
 city, 50 pages not 500 — checked one search at a time, is the workflow the
 §7.1 dropdown now makes possible.
+
+### 7.18 A minimized or covered window stops the search (v9.19.1)
+
+Reported 2026-12-16: "When I minimize the Chrome window so that it's out of
+my view, it seems to stop scrolling, loading, searching, and operating."
+
+This is Chrome, not a bug in the script, and the script cannot fix it from
+where it stands. Chrome does not draw a window that is minimized, on a hidden
+tab, or fully covered by another window, and FetLife's list only loads more
+people when its last row is drawn on screen. The script's hidden-tab pause
+(§7.16) is the honest response: it waits and says so. What was told to the
+user:
+
+- **Today:** drag the FetLife tab out into its own Chrome window and leave
+  that window visible - small is fine, a corner of the screen is fine, a
+  second display is fine. Not minimized, and not fully covered.
+- **The real fix** is to ask FetLife for the list directly instead of
+  waiting for the page to draw it. That needs the address the list itself
+  asks, which only a signed-in browser can see.
+
+So 9.19.1 adds **the address book**: `noteShape` in `watchRequests` writes
+down the KINDS of request the page makes to fetlife.com (digits in the path
+and in query-field names flattened to `#`, one example with long or
+credential-looking values hidden, count, answer status, size, fetch or xhr,
+which page it was seen on) into `asl_request_shapes`, capped at 60 kinds.
+Settings > "What FetLife's list asks for" shows the top eight and has a
+"Copy this list" button so the user can paste the whole thing into the chat.
+It only listens (PerformanceObserver); it sends nothing and does not patch
+`fetch`, deliberately - a patched `fetch` is visible to the page, and this
+account is on its third lockout.
+
+**What it cannot tell us:** the request's method, its headers (a CSRF token,
+an Accept header) and the shape of the answer. A direct loader built from the
+copied list is therefore still a build that has to be tried live, on one small
+town, and it may turn out to need headers the script cannot see. Do not
+promise the user it will work minimized until it has.
+
+The same list also answers the open question from §7.16 - how many requests
+one "load" really costs - because each kind carries its count.
+
+Tested on the mocks (three checks in `tests/pagination.test.mjs`: the page's
+own request is recorded, numbered variants collapse to one kind, the Settings
+readout and the copy carry it). Not run on the live site.
 
 ---
 

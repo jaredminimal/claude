@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.19.0
+// @version        9.19.1
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -680,6 +680,10 @@
                     <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
+                    <div class="sec">What FetLife's list asks for</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">A search stops while Chrome is minimized or covered, because FetLife only loads more people while the page is being drawn. This notes the requests the page makes while a search runs, so a loader that works in a hidden window can be built. It only listens; it sends nothing.</p>
+                    <div id="asl-shapes" style="font-size:11px;color:#9ab;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace"></div>
+                    <button class="asl-b" id="asl-shapes-copy" style="display:none">Copy this list</button>
                     <div class="sec">Clean up</div>
                     <button class="asl-b" id="asl-remove-gone" style="background:#853;color:#fff;display:none;margin-top:0">Remove deleted accounts</button>
                     <button class="asl-b" id="asl-clear">Clear All Results</button>
@@ -695,6 +699,7 @@
                 panel.querySelectorAll('.asl-tab').forEach(x => x.classList.remove('on'));
                 b.classList.add('on');
                 document.getElementById('asl-t-' + b.dataset.t).classList.add('on');
+                if (b.dataset.t === 'settings') renderShapes();
             });
         });
 
@@ -730,6 +735,8 @@
         document.getElementById('asl-import').addEventListener('click', () => document.getElementById('asl-import-file').click());
         document.getElementById('asl-import-file').addEventListener('change', importCSVForDedup);
         document.getElementById('asl-clear').addEventListener('click', clearResults);
+        document.getElementById('asl-shapes-copy').addEventListener('click', copyShapes);
+        renderShapes();
         // Explicitly true. This used to be wired straight to the function, so
         // the click event arrived as `refreshAvatars` and was truthy by
         // accident - which is why every run was quietly fetching photos too,
@@ -2170,6 +2177,120 @@
         for (let i = reqLog.length - 1; i >= 0 && reqLog[i] >= since; i--) n++;
         return n;
     }
+    // THE ADDRESS BOOK. FetLife's list only loads more people while Chrome is
+    // drawing the page, so a minimized or covered window stops a search. The
+    // way round that is to ask for the list directly - which needs the address
+    // the list itself asks, and nobody outside a signed-in browser can see it.
+    // So this writes down the KINDS of request the page makes (numbers in the
+    // path flattened, the names of the query fields, one example, how big the
+    // answer was) for the Settings tab to show. It only listens: it sends
+    // nothing, and it changes nothing about the page.
+    const SHAPES_KEY = 'asl_request_shapes';
+    const SHAPES_MAX = 60;
+    let shapes = null;
+    let shapesTimer = 0;
+    function getShapes() {
+        if (!shapes) {
+            try { shapes = JSON.parse(localStorage.getItem(SHAPES_KEY) || '{}') || {}; }
+            catch (e) { shapes = {}; }
+        }
+        return shapes;
+    }
+    function saveShapes() {
+        shapesTimer = 0;
+        try { localStorage.setItem(SHAPES_KEY, JSON.stringify(getShapes())); } catch (e) { /* full: keep in memory */ }
+    }
+    function shapeOf(url) {
+        try {
+            const u = new URL(url);
+            const keys = [...new Set([...u.searchParams.keys()].map(k => k.replace(/\d+/g, '#')))].sort();
+            return u.pathname.replace(/\d+/g, '#') + (keys.length ? '?' + keys.join('&') : '');
+        } catch (e) { return ''; }
+    }
+    // An example is kept so the real field values can be seen - but never
+    // anything that looks like a credential, and nothing long.
+    function exampleOf(url) {
+        try {
+            const u = new URL(url);
+            const bits = [];
+            u.searchParams.forEach((v, k) => {
+                if (/token|auth|key|csrf|session|signature|secret/i.test(k)) v = '(hidden)';
+                else if (v.length > 40) v = v.slice(0, 16) + '...(' + v.length + ' characters)';
+                bits.push(k + '=' + v);
+            });
+            return u.pathname + (bits.length ? '?' + bits.join('&') : '');
+        } catch (e) { return ''; }
+    }
+    function noteShape(entry) {
+        const key = shapeOf(entry.name || '');
+        if (!key) return;
+        const all = getShapes();
+        let rec = all[key];
+        if (!rec) {
+            const keys = Object.keys(all);
+            if (keys.length >= SHAPES_MAX) {
+                // Full: the rarest, then the stalest, makes room.
+                keys.sort((a, b) => (all[a].n - all[b].n) || (all[a].last - all[b].last));
+                delete all[keys[0]];
+            }
+            rec = all[key] = { n: 0, first: Date.now() };
+        }
+        rec.n++;
+        rec.last = Date.now();
+        rec.via = entry.initiatorType === 'fetch' ? 'fetch' : 'xhr';
+        rec.status = entry.responseStatus || 0;
+        rec.bytes = Math.round(entry.decodedBodySize || entry.encodedBodySize || 0);
+        rec.ex = exampleOf(entry.name);
+        rec.on = location.pathname.replace(/\d+/g, '#');
+        if (!shapesTimer) shapesTimer = setTimeout(saveShapes, 1500);
+    }
+    function shapesReport() {
+        const all = getShapes();
+        const keys = Object.keys(all).sort((a, b) => all[b].n - all[a].n);
+        const lines = ['ASL request list, v' + ((typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?') + ', ' + keys.length + ' kind' + (keys.length === 1 ? '' : 's') + ' of request'];
+        for (const k of keys) {
+            const r = all[k];
+            lines.push(r.n + 'x  ' + k);
+            lines.push('    example: ' + r.ex);
+            lines.push('    ' + r.via + ', answer ' + (r.status || '?') + ', ' + r.bytes + ' bytes, seen on ' + r.on);
+        }
+        return lines.join('\n');
+    }
+    function renderShapes() {
+        const box = document.getElementById('asl-shapes');
+        if (!box) return;
+        const all = getShapes();
+        const keys = Object.keys(all).sort((a, b) => all[b].n - all[a].n);
+        const btn = document.getElementById('asl-shapes-copy');
+        if (btn) btn.style.display = keys.length ? 'block' : 'none';
+        if (!keys.length) {
+            box.textContent = 'Nothing noted yet. This fills in by itself while a search runs.';
+            return;
+        }
+        box.textContent = keys.length + ' kind' + (keys.length === 1 ? '' : 's') + ' of request noted:\n' +
+            keys.slice(0, 8).map(k => all[k].n + 'x  ' + k).join('\n') +
+            (keys.length > 8 ? '\n...and ' + (keys.length - 8) + ' more (the copy has them all)' : '');
+    }
+    async function copyShapes() {
+        const text = shapesReport();
+        const say = msg => { const b = document.getElementById('asl-shapes-copy'); if (b) { b.textContent = msg; setTimeout(() => { b.textContent = 'Copy this list'; }, 4000); } };
+        try {
+            await navigator.clipboard.writeText(text);
+            say('Copied - paste it into the chat');
+        } catch (e) {
+            // No clipboard permission: fall back to a selected text box.
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+            document.body.appendChild(ta);
+            ta.select();
+            let done = false;
+            try { done = document.execCommand('copy'); } catch (e2) { /* refused */ }
+            ta.remove();
+            say(done ? 'Copied - paste it into the chat' : 'Could not copy - send a screenshot of this instead');
+        }
+    }
+
     function watchRequests() {
         try {
             new PerformanceObserver(list => {
@@ -2177,8 +2298,10 @@
                     if (e.initiatorType !== 'fetch' && e.initiatorType !== 'xmlhttprequest') continue;
                     if (!PACED_HOST.test(e.name || '')) continue;
                     noteRequest(e.responseStatus || 0);
+                    noteShape(e);
                 }
             }).observe({ type: 'resource', buffered: false });
+            window.addEventListener('pagehide', () => { if (shapesTimer) { clearTimeout(shapesTimer); saveShapes(); } });
         } catch (e) { console.warn('[ASL] request meter unavailable:', e); }
     }
 

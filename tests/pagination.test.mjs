@@ -114,9 +114,28 @@ async function crawl(mode, loads) {
     db.close(); return rows.length;
   }).catch(() => -1);
   const clicks = await page.evaluate(() => window.__clicks || 0).catch(() => 0);
+  // The address book: what the page's own requests looked like, as stored and
+  // as the Settings tab reads it back.
+  await page.waitForTimeout(1800);
+  const noted = await page.evaluate(async () => {
+    const tab = document.querySelector('#asl-tabs button[data-t="settings"]');
+    if (tab) tab.click();
+    let copied = '';
+    try {
+      navigator.clipboard.writeText = async t => { copied = t; };
+      document.getElementById('asl-shapes-copy').click();
+      await new Promise(r => setTimeout(r, 50));
+    } catch (e) { copied = 'ERR ' + e.message; }
+    return {
+      shapes: (() => { try { return JSON.parse(localStorage.getItem('asl_request_shapes') || '{}'); } catch (e) { return null; } })(),
+      readout: (document.getElementById('asl-shapes') || {}).textContent || '',
+      copyShown: (document.getElementById('asl-shapes-copy') || { style: {} }).style.display,
+      copied,
+    };
+  }).catch(e => ({ shapes: null, readout: 'ERR ' + e.message, copied: '' }));
   await page.close();
   await ctx.close();
-  return { ...state, served: served.slice(), stored, clicks, sawRunningBanner };
+  return { ...state, served: served.slice(), stored, clicks, sawRunningBanner, noted };
 }
 
 console.log('\nPAGINATION');
@@ -375,10 +394,27 @@ async function untilDone(page, ms) {
   ok('and the search says so and slows itself down',
      /refused 1 request/.test(throttled.banner) && throttled.delay > 1000,
      'delay now ' + throttled.delay + 'ms; ' + throttled.banner.slice(-170));
+  // The page asked /p/throttle-probe itself; nothing in the script did.
+  const rec = (throttled.noted.shapes || {})['/p/throttle-probe'];
+  ok('the request the page made by itself is written down, with what came back',
+     !!rec && rec.n === 1 && rec.via === 'fetch' && rec.ex === '/p/throttle-probe',
+     JSON.stringify(throttled.noted.shapes));
+  ok('and the Settings tab shows it, with a copy that carries the detail',
+     /1 kind of request noted/.test(throttled.noted.readout) &&
+     throttled.noted.readout.includes('1x  /p/throttle-probe') &&
+     throttled.noted.copyShown === 'block' &&
+     throttled.noted.copied.includes('example: /p/throttle-probe'),
+     throttled.noted.readout + ' | ' + throttled.noted.copied);
 }
 
 {
   const refusing = await crawl('refusing', 10);
+  // Each refused ask carried a different number in its query string: one kind.
+  const kinds = Object.keys(refusing.noted.shapes || {});
+  ok('requests that differ only by a number are one kind, counted',
+     kinds.length === 1 && kinds[0] === '/p/throttle-probe?#' &&
+     refusing.noted.shapes[kinds[0]].n >= 3,
+     JSON.stringify(refusing.noted.shapes));
   ok('a list that keeps refusing ends the search rather than hammering on',
      !refusing.active && /refused requests 3 times/.test(refusing.banner) &&
      refusing.stored === 2 * M.SCROLL_BATCH,
