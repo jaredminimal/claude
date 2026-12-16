@@ -70,6 +70,7 @@ window.GM_xmlhttpRequest = function(opts){
   }).catch(e => opts.onerror && opts.onerror(e));
 };
 window.unsafeWindow = window;
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({fullBatch:8})); } catch (e) {}
 window.__rejections = [];
 window.addEventListener('unhandledrejection', e => {
   window.__rejections.push(String(e.reason && e.reason.stack || e.reason));

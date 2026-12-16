@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.17.0
+// @version        9.18.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -37,6 +37,50 @@
     const STORAGE_KEY = 'asl_search_state';
     const PROGRESS_KEY = 'asl_search_progress';
     const PANEL_OPEN_KEY = 'asl_panel_open';
+    const PLACES_KEY = 'asl_places';
+    const QUEUE_KEY = 'asl_place_queue';
+    // Shorter waits for the test suite only. Nothing sets this key in use.
+    const TEST_HOOKS = (() => {
+        try { return JSON.parse(localStorage.getItem('asl_test_hooks') || 'null') || {}; }
+        catch (e) { return {}; }
+    })();
+    // How long to back off when FetLife refuses a request or cuts a list short.
+    const COOL_MS = TEST_HOOKS.coolMs || 60000;
+    // The breath between one place's list and the next.
+    const PLACE_PAUSE_MS = TEST_HOOKS.placePauseMs || 3000;
+    // A search rests after every so many loads. Nobody reads two hundred
+    // screens of a list without stopping, and a lockout came at about 234
+    // loads taken back to back (2026-12-16).
+    const REST_EVERY = TEST_HOOKS.restEvery || 40;
+    const REST_MS = TEST_HOOKS.restMs || 90000;
+    // How often the list may be prodded for more while waiting for it.
+    const NUDGE_MS = TEST_HOOKS.nudgeMs || 4000;
+    const LOCKOUT_KEY = 'asl_last_lockout';
+    // How many people FetLife hands over at a time.
+    const FULL_BATCH = TEST_HOOKS.fullBatch || 20;
+
+    // Every Arizona place FetLife lists (given 2026-12-16). The address of a
+    // place is its name in lower case, dots dropped, spaces as hyphens.
+    const ARIZONA_PLACES = ['Aguila','Ajo','Alpine','Antares','Anthem','Apache Junction','Arivaca',
+        'Arizona City','Arizona Village','Ash Fork','Avondale','Bagdad','Benson','Bisbee',
+        'Black Canyon City','Bouse','Bowie','Brenda','Buckeye','Bullhead City','Camp Verde','Carefree',
+        'Casa Grande','Cave Creek','Chandler','Chinle','Chino Valley','Chloride','Clarkdale','Clifton',
+        'Colorado City','Concho','Coolidge','Cornville','Cottonwood','Crown King','Desert Hills','Dewey',
+        'Dewey-Humboldt','Dolan Springs','Douglas','Duncan','Eagar','Ehrenberg','El Mirage','Eloy',
+        'Flagstaff','Florence','Fort Mohave','Fountain Hills','Fredonia','Gila Bend','Gilbert','Glendale',
+        'Globe','Gold Canyon','Golden Valley','Goodyear','Grand Canyon','Green Valley','Guadalupe','Hayden',
+        'Heber-Overgaard','Hereford','Holbrook','Hope','Huachuca City','Jerome','Joseph City','Kearny',
+        'Kingman','Lake Havasu City','Laveen','Litchfield Park','Littlefield','Mammoth','Marana','Maricopa',
+        'Mayer','Mesa','Miami','Mobile','Mohave Valley','Morenci','New River','Nogales','Oracle',
+        'Oro Valley','Page','Paradise Valley','Parker','Patagonia','Paulden','Payson','Peoria','Phoenix',
+        'Pima','Pinetop-Lakeside','Prescott','Prescott Valley','Quartzsite','Queen Creek','Rimrock',
+        'Rio Rico','Safford','Sahuarita','Saint Johns','San Luis','San Manuel','San Tan Valley','Santan',
+        'Scottsdale','Sedona','Show Low','Sierra Vista','Sierra Vista Southeast','Snowflake','Somerton',
+        'Sonoita','South Tucson','Springerville','St. Johns','Strawberry','Sun City','Sun City West',
+        'Sun Lakes','Superior','Surprise','Taylor','Tempe','Thatcher','Tolleson','Tombstone','Tonopah',
+        'Tonto Basin','Topock','Tuba City','Tucson','Tucson Estates','Tucson Mountains','Vail',
+        'Village of Oak Creek','Waddell','Wellton','Why','Wickenburg','Willcox','Williams','Winslow',
+        'Wittmann','Youngtown','Yucca','Yuma'];
     const DB_NAME = 'asl_search_db';
     const DB_VERSION = 3;
     const STORE_NAME = 'results';
@@ -493,13 +537,27 @@
                         <option value="365">Last year</option>
                     </select>
                     <div class="sec">Step 4: Speed &amp; Limits</div>
-                    <label class="fl">Pause between loads: <span id="asl-dl">1.5</span>s</label>
-                    <input type="range" id="asl-spd" min="1" max="20" value="1.5" step="0.5">
+                    <label class="fl">Pause between loads: <span id="asl-dl">4</span>s</label>
+                    <input type="range" id="asl-spd" min="3" max="20" value="4" step="0.5">
+                    <p style="font-size:11px;color:#c66;margin:-4px 0 8px">2.5s got the account locked out after about 4,700 people (16 Dec 2026). The search also rests 90s after every 40 loads. Slower is safer; nobody outside FetLife knows the real limit.</p>
                     <label class="fl">How many loads to crawl</label>
                     <input type="number" id="asl-mp" min="1" max="5000" value="500">
                     <p style="font-size:11px;color:#999;margin:-6px 0 6px">FetLife loads more people as you scroll. One load is roughly 20 profiles, so 50 loads is about 1,000 people. The page keeps everything on screen, so very large numbers make the tab slow.</p>
                     <button class="asl-b" id="asl-go">Start Search</button>
                     <div id="asl-status"></div>
+                    <div class="sec">Or: search many places in a row</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">Tick places and it searches each one's Kinksters list to the end, one after another, with the filters above, until every place is done or you press Stop Search. You do not need to open the pages yourself. Activity is checked once, at the end.</p>
+                    <div class="sh" id="asl-ph"></div>
+                    <div class="cg" id="asl-places" style="max-height:130px"></div>
+                    <div id="asl-places-count" style="font-size:11px;color:#888;margin:-4px 0 6px"></div>
+                    <button class="asl-b" id="asl-queue-go" style="background:#c22;color:#fff;margin-top:0">Search all ticked places</button>
+                    <button class="asl-b" id="asl-queue-resume" style="background:#47a;color:#fff;display:none"></button>
+                    <details style="margin-top:8px">
+                        <summary style="font-size:12px;color:#aaa;cursor:pointer">Add more places</summary>
+                        <textarea id="asl-places-add" rows="3" style="margin-top:6px" placeholder="Paste FetLife place links, e.g. https://fetlife.com/p/united-states/nevada/las-vegas"></textarea>
+                        <button class="asl-b" id="asl-places-add-btn" style="background:#555;color:#fff;margin-top:0">Add to the list</button>
+                    </details>
+                    <div id="asl-queue-log" style="font-size:11px;color:#9ab;margin-top:8px;max-height:150px;overflow-y:auto;line-height:1.5"></div>
                 </div>
                 <div class="asl-tab" id="asl-t-results">
                     <p style="font-size:12px;color:#999;margin:0 0 8px">Every profile found across your searches. Run an activity check to move active ones into the Active tab.</p>
@@ -625,6 +683,13 @@
         });
 
         document.getElementById('asl-go').addEventListener('click', startNewSearch);
+        helpers('asl-places', 'asl-ph');
+        document.getElementById('asl-ph').addEventListener('click', () => setTimeout(saveTickedPlaces, 0));
+        document.getElementById('asl-places').addEventListener('change', saveTickedPlaces);
+        document.getElementById('asl-queue-go').addEventListener('click', startQueue);
+        document.getElementById('asl-queue-resume').addEventListener('click', resumeQueue);
+        document.getElementById('asl-places-add-btn').addEventListener('click', addPlacesFromBox);
+        renderPlaces();
         document.getElementById('asl-csv').addEventListener('click', exportCSV);
         document.getElementById('asl-import').addEventListener('click', () => document.getElementById('asl-import-file').click());
         document.getElementById('asl-import-file').addEventListener('change', importCSVForDedup);
@@ -820,12 +885,248 @@
     // =====================
     // START A NEW SEARCH
     // =====================
+    function readSearchParams() {
+        return {
+            ageMin: parseInt(document.getElementById('asl-amin').value) || 18,
+            ageMax: parseInt(document.getElementById('asl-amax').value) || 200,
+            genders: [...document.querySelectorAll('#asl-g input:checked')].map(c => c.value),
+            roleFilterEnabled: document.getElementById('asl-role-toggle').checked,
+            roles: [...document.querySelectorAll('#asl-r input:checked')].map(c => c.value),
+            locFilter: document.getElementById('asl-loc').value.trim().toLowerCase(),
+            delay: TEST_HOOKS.delayMs || (parseFloat(document.getElementById('asl-spd').value) || 4) * 1000,
+            activityDays: parseInt(document.getElementById('asl-activity').value) || 0,
+        };
+    }
+
+    // =====================
+    // MANY PLACES IN A ROW
+    // =====================
+    // FetLife stops handing over a long list well before its end, so a whole
+    // state cannot be read off the state's page. Its towns can: each has its
+    // own, much shorter list. The queue walks them one after another.
+    function slugOf(name) {
+        return String(name).toLowerCase().replace(/\./g, '').trim().replace(/\s+/g, '-');
+    }
+    function getPlaces() {
+        const saved = readJson(PLACES_KEY, null);
+        if (Array.isArray(saved) && saved.length) return saved;
+        return ARIZONA_PLACES.map(n => ({
+            name: n, url: 'https://fetlife.com/p/united-states/arizona/' + slugOf(n), on: true }));
+    }
+    function getQueue() { return readJson(QUEUE_KEY, null); }
+    function saveQueue(q) { writeJson(QUEUE_KEY, q); }
+    const kinkstersUrl = place => String(place.url).replace(/\/+$/, '').replace(/\/kinksters$/, '') + '/kinksters';
+    const hereUrl = () => window.location.href.split('?')[0].split('#')[0].replace(/\/+$/, '');
+
+    function renderPlaces() {
+        const box = document.getElementById('asl-places');
+        if (!box) return;
+        const places = getPlaces();
+        box.innerHTML = places.map((p, i) =>
+            `<label><input type="checkbox" data-i="${i}"${p.on === false ? '' : ' checked'}> ${esc(p.name)}</label>`).join('');
+        const on = places.filter(p => p.on !== false).length;
+        const count = document.getElementById('asl-places-count');
+        if (count) count.textContent = on + ' of ' + places.length + ' places ticked';
+        const q = getQueue();
+        const resume = document.getElementById('asl-queue-resume');
+        if (resume) {
+            const left = q && !q.active && q.places && q.index < q.places.length;
+            resume.style.display = left ? 'block' : 'none';
+            if (left) resume.textContent = 'Resume places from ' + q.places[q.index].name +
+                ' (' + (q.index + 1) + ' of ' + q.places.length + ')';
+        }
+        const log = document.getElementById('asl-queue-log');
+        if (log) {
+            const done = (q && q.done) || [];
+            log.innerHTML = done.length
+                ? '<div style="color:#888">Last run through the places:</div>' + done.map(d =>
+                    `<div${d.short ? ' style="color:#d96"' : ''}>${esc(d.name)}: ${d.scanned} scanned, ${d.matches} new` +
+                    ` \u00b7 ${esc(String(d.why).slice(0, 110))}</div>`).join('')
+                : '';
+        }
+    }
+
+    function saveTickedPlaces() {
+        const places = getPlaces();
+        document.querySelectorAll('#asl-places input[data-i]').forEach(cb => {
+            const p = places[parseInt(cb.getAttribute('data-i'), 10)];
+            if (p) p.on = cb.checked;
+        });
+        writeJson(PLACES_KEY, places);
+        const count = document.getElementById('asl-places-count');
+        if (count) count.textContent = places.filter(p => p.on !== false).length + ' of ' + places.length + ' places ticked';
+        return places;
+    }
+
+    // Read place links out of whatever was pasted: bare addresses, or the
+    // "[Name](address)" form a list copied from a page arrives in.
+    function placesFromText(text) {
+        const out = [];
+        const re = /(?:\[([^\]]+)\]\()?(https?:\/\/(?:www\.)?fetlife\.com\/p\/[a-z0-9\-\/]+)/gi;
+        for (let m = re.exec(text); m; m = re.exec(text)) {
+            const url = m[2].replace(/\/+$/, '').replace(/\/kinksters$/, '');
+            const slug = url.split('/').pop();
+            const name = m[1] || slug.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+            out.push({ name, url, on: true });
+        }
+        return out;
+    }
+
+    function addPlacesFromBox() {
+        const box = document.getElementById('asl-places-add');
+        const found = placesFromText(box.value || '');
+        if (!found.length) { alert('No FetLife place links found in what you pasted.'); return; }
+        const places = saveTickedPlaces();
+        const have = new Set(places.map(p => p.url));
+        let added = 0;
+        for (const p of found) if (!have.has(p.url)) { places.push(p); have.add(p.url); added++; }
+        writeJson(PLACES_KEY, places);
+        box.value = '';
+        renderPlaces();
+        alert('Added ' + added + ' place' + (added === 1 ? '' : 's') + '. ' + (found.length - added) + ' were already in the list.');
+    }
+
+    function startQueue() {
+        const ticked = saveTickedPlaces().filter(p => p.on !== false);
+        if (!ticked.length) { alert('Tick at least one place first.'); return; }
+        if (!okAfterLockout()) return;
+        const params = readSearchParams();
+        const ok = confirm(
+            'Search ' + ticked.length + ' place' + (ticked.length === 1 ? '' : 's') + ' one after another?\n\n' +
+            'Each place\'s Kinksters list is read to its end with the filters set above, pausing ' +
+            (params.delay / 1000) + 's between loads. The tab has to stay open and in front. ' +
+            'Press Stop Search at any time; you can resume from where it stopped.');
+        if (!ok) return;
+        if (activityCheckRunning) activityCheckAbort = true;
+        const old = getSavedState();
+        if (old && old.active) { old.active = false; saveState(old); }
+        const prog = getProgress();
+        const batch = prog.batchCount + 1;
+        prog.batchCount = batch;
+        saveProgress(prog);
+        const q = { active: true, places: ticked.map(p => ({ name: p.name, url: p.url })), index: 0, batch,
+                    params, loadsWanted: parseInt(document.getElementById('asl-mp').value) || 500,
+                    done: [], shortRun: 0, arrivedFor: -1 };
+        saveQueue(q);
+        queueGo(q);
+    }
+
+    function resumeQueue() {
+        const q = getQueue();
+        if (!q || !q.places || q.index >= q.places.length) return;
+        if (!okAfterLockout()) return;
+        if (activityCheckRunning) activityCheckAbort = true;
+        q.active = true;
+        q.shortRun = 0;
+        q.arrivedFor = -1;
+        saveQueue(q);
+        queueGo(q);
+    }
+
+    // Open the place the queue is up to, or start on it if this is its page.
+    function queueGo(q) {
+        if (!q || !q.active) return;
+        if (lockedOutPage()) { standDownForLockout(); return; }
+        const place = q.places[q.index];
+        if (!place) { finishQueue(q); return; }
+        const target = kinkstersUrl(place);
+        if (hereUrl() === target) { beginQueueSearch(q); return; }
+        if (q.arrivedFor === q.index) {
+            // It was sent here once already and landed somewhere else.
+            q.done.push({ name: place.name, scanned: 0, matches: 0, short: false,
+                          why: 'its page did not open (FetLife showed ' + hereUrl() + ' instead)' });
+            queueNext(q, PLACE_PAUSE_MS);
+            return;
+        }
+        q.arrivedFor = q.index;
+        saveQueue(q);
+        window.location.href = target;
+    }
+
+    function beginQueueSearch(q) {
+        const place = q.places[q.index];
+        const state = {
+            baseURL: kinkstersUrl(place), params: q.params, currentPage: 1, startPage: 1,
+            endPage: q.loadsWanted, batch: q.batch, scanned: 0, added: 0, loads: 0,
+            loadsWanted: q.loadsWanted, active: true, fromQueue: true, placeName: place.name,
+        };
+        saveState(state);
+        showCrawlBanner(state);
+        scrapCurrentPageAndContinue();
+    }
+
+    // One place is done, well or badly. Note it and move to the next.
+    function queueAdvance(s, why, short) {
+        const q = getQueue();
+        if (!q || !q.active) return false;
+        const place = q.places[q.index] || { name: s.placeName || '?' };
+        q.done.push({ name: place.name, scanned: s.scanned || 0, matches: s.added || 0,
+                      why: why || 'finished', short: !!short });
+        q.shortRun = short ? (q.shortRun || 0) + 1 : 0;
+        if (q.shortRun >= 3) {
+            // Three lists in a row cut short is FetLife limiting the account,
+            // not three odd towns. Carrying on is how a limit becomes a lockout.
+            q.index++;
+            q.active = false;
+            saveQueue(q);
+            const msg = 'Stopped after ' + place.name + ': FetLife cut the last 3 lists short, which ' +
+                'usually means it is limiting how fast you can load. Give it a while, then press ' +
+                '"Resume places" on the Search tab.';
+            endBanner(msg, '#8a2');
+            setStatus(msg);
+            renderPlaces();
+            loadAndDisplayResults();
+            return true;
+        }
+        queueNext(q, short ? COOL_MS : Math.max(q.params.delay || 0, PLACE_PAUSE_MS));
+        return true;
+    }
+
+    function queueNext(q, waitMs) {
+        const last = q.done[q.done.length - 1];
+        q.index++;
+        q.arrivedFor = -1;
+        if (q.index >= q.places.length) { finishQueue(q); return; }
+        saveQueue(q);
+        renderPlaces();
+        removeCrawlBanner();
+        const banner = document.createElement('div');
+        banner.className = 'asl-crawl-banner';
+        banner.id = 'asl-crawl-banner';
+        banner.innerHTML = '<span id="asl-banner-text"></span><button id="asl-banner-stop">Stop Search</button>';
+        banner.querySelector('span').textContent = 'Place ' + q.index + ' of ' + q.places.length + ' done' +
+            (last ? ' (' + last.name + ': ' + last.scanned + ' scanned, ' + last.matches + ' new)' : '') +
+            '. Next: ' + q.places[q.index].name + ' in ' + Math.round(waitMs / 1000) + 's...';
+        banner.querySelector('button').addEventListener('click', stopCrawl);
+        document.body.prepend(banner);
+        bannerEl = banner;
+        window._aslNavTimer = setTimeout(() => queueGo(getQueue()), waitMs);
+    }
+
+    function finishQueue(q) {
+        q.active = false;
+        saveQueue(q);
+        const scanned = q.done.reduce((n, d) => n + (d.scanned || 0), 0);
+        const matches = q.done.reduce((n, d) => n + (d.matches || 0), 0);
+        const shorts = q.done.filter(d => d.short).length;
+        const msg = 'All ' + q.places.length + ' places searched: ' + scanned + ' people scanned, ' +
+            matches + ' new matches.' + (shorts ? ' ' + shorts + ' list' + (shorts === 1 ? '' : 's') +
+            ' ended early - they are marked in the list on the Search tab.' : '');
+        endBanner(msg, '#357');
+        setStatus(msg);
+        renderPlaces();
+        loadAndDisplayResults().then(() => {
+            if (q.params && q.params.activityDays > 0) setTimeout(() => startActivityCheck(), 1500);
+        });
+    }
+
     function startNewSearch() {
         // The page no longer reloads between loads, so an activity check from
         // the last search can still be running when the next search starts -
         // a reload used to end it. Two jobs asking FetLife for things at once
         // is a faster rate than either setting says. Stop the check; the one
         // that starts when this search finishes picks up everyone unchecked.
+        if (!okAfterLockout()) return;
         if (activityCheckRunning) activityCheckAbort = true;
         // Force-clear any stuck search state
         const old = getSavedState();
@@ -852,17 +1153,12 @@
             return;
         }
 
+        // Starting one search by hand ends a run through the places.
+        const runningQueue = getQueue();
+        if (runningQueue && runningQueue.active) { runningQueue.active = false; saveQueue(runningQueue); }
+
         const pagesToSearch = parseInt(document.getElementById('asl-mp').value) || 500;
-        const params = {
-            ageMin: parseInt(document.getElementById('asl-amin').value) || 18,
-            ageMax: parseInt(document.getElementById('asl-amax').value) || 200,
-            genders: [...document.querySelectorAll('#asl-g input:checked')].map(c => c.value),
-            roleFilterEnabled: document.getElementById('asl-role-toggle').checked,
-            roles: [...document.querySelectorAll('#asl-r input:checked')].map(c => c.value),
-            locFilter: document.getElementById('asl-loc').value.trim().toLowerCase(),
-            delay: (parseFloat(document.getElementById('asl-spd').value) || 1.5) * 1000,
-            activityDays: parseInt(document.getElementById('asl-activity').value) || 0,
-        };
+        const params = readSearchParams();
 
         const prog = getProgress();
         const currentPage = getCurrentPageNumber();
@@ -1093,6 +1389,29 @@
     // so a list that drops old cards as it adds new ones still counts.
     // Returns how many appeared, and a plain account of what was tried, which
     // the halt message prints when nothing worked.
+    // FetLife prints how many people a list holds - "Kinksters (177,745)".
+    // Knowing it means the end of a list is a fact, not a guess made by
+    // waiting to see whether anything else turns up.
+    function listTotal() {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const v = (n.nodeValue || '').trim();
+            if (v.length > 40 || !/^Kinksters\b/.test(v)) continue;
+            let el = n.parentElement;
+            for (let up = 0; el && up < 3; up++, el = el.parentElement) {
+                if (el.closest('#asl, #asl-crawl-banner')) break;
+                const t = el.textContent || '';
+                if (t.length > 80) break;
+                const m = t.match(/Kinksters\s*\(\s*([\d,.\s]+)\)/);
+                if (m) {
+                    const total = parseInt(m[1].replace(/[^\d]/g, ''), 10);
+                    if (!isNaN(total)) return total;
+                }
+            }
+        }
+        return null;
+    }
+
     // Is the tab still on the list this search was started on? A profile
     // opened by accident, or any other page, is not somewhere to scroll and
     // press buttons.
@@ -1125,36 +1444,40 @@
         };
         const deadline = Date.now() + waitMs;
         let pressed = false;
+        let lastNudge = 0;
         let targets = scrollTargets();
         while (Date.now() < deadline) {
             if (!onSearchPage(s)) return { added: 0, note: '', away: true };
-            // Most lazy lists watch a marker near the bottom and load when it
-            // ENTERS the viewport. Scrolling down and staying there fires that
-            // once and never again, so step away and come back each time.
-            targets = scrollTargets();
-            for (const t of targets) jumpTo(t, Math.max(0, t.scrollTop - 600));
-            await sleep(150);
-            for (const t of targets) jumpTo(t, t.scrollHeight);
-            try {
-                window.dispatchEvent(new WheelEvent('wheel', { deltaY: 600, bubbles: true }));
-                window.dispatchEvent(new Event('scroll'));
-                document.dispatchEvent(new Event('scroll'));
-            } catch (e) {}
-            const lastCard = lastVisibleCard();
-            if (lastCard) {
-                try { lastCard.scrollIntoView({ block: 'start', behavior: 'instant' }); } catch (e) {}
+            // A tab that is hidden or covered is not drawn, and a list that
+            // is not drawn does not load more. Waiting here would only be
+            // counted as the list having ended.
+            if (document.hidden) return { added: 0, note: '', hidden: true };
+            // Prod the list, then WAIT for it. This used to prod every 600ms
+            // for as long as it waited, with wheel events on top; if FetLife's
+            // list asks its server each time its marker comes into view, that
+            // is several requests for one batch, and nothing here could see
+            // them. One prod every few seconds, and the meter counts the rest.
+            if (Date.now() - lastNudge >= NUDGE_MS) {
+                lastNudge = Date.now();
+                targets = scrollTargets();
+                // Most lazy lists load when a marker near the bottom ENTERS
+                // the viewport, so step away and come back.
+                for (const t of targets) jumpTo(t, Math.max(0, t.scrollTop - 600));
+                await sleep(150);
                 for (const t of targets) jumpTo(t, t.scrollHeight);
+                const lastCard = lastVisibleCard();
+                if (lastCard) {
+                    try { lastCard.scrollIntoView({ block: 'start', behavior: 'instant' }); } catch (e) {}
+                    for (const t of targets) jumpTo(t, t.scrollHeight);
+                }
+                // And when the list wants a button instead, press it - ONCE
+                // per call. One press is one batch.
+                if (!pressed) {
+                    const more = showMoreButton();
+                    if (more) { more.click(); pressed = true; }
+                }
             }
-            // And when the list wants a button instead, press it - ONCE.
-            // One press is one batch, so the delay setting still means
-            // something; pressing again while the first is still loading is a
-            // burst, and a burst is what gets the account locked out. A press
-            // that grows nothing within this budget means the list is done.
-            if (!pressed) {
-                const more = showMoreButton();
-                if (more) { more.click(); pressed = true; }
-            }
-            await sleep(450);
+            await sleep(300);
             const added = grownBy();
             if (added) return { added, note: '' };
         }
@@ -1193,8 +1516,13 @@
         let empties = 0;           // looks in a row that found no profiles at all
         // Each quiet wait is longer than the last: if FetLife is slowing the
         // list down on purpose, asking again at the same pace does not help.
-        const GROW_WAITS = [12000, 25000, 45000];
+        const GROW_WAITS = TEST_HOOKS.growWaits || [12000, 25000, 45000];
         const GROW_TRIES = GROW_WAITS.length;
+        const total = listTotal();          // null when the page does not say
+        const nearEnd = n => total !== null && n >= total - Math.max(2, Math.ceil(total * 0.02));
+        const reqStart = reqTotal;
+        let reqCarried = null;
+        let refusalsSeen = refusalCount;
         const known = {
             existing: await dbGetNicknames(),
             seen: await dbGetSeenNicknames(),
@@ -1204,6 +1532,31 @@
             const s = getSavedState();
             if (!s || !s.active) return;
             const pageNum = getCurrentPageNumber();
+            if (reqCarried === null) reqCarried = s.requests || 0;
+            s.requests = reqCarried + (reqTotal - reqStart);
+
+            if (lockedOutPage()) { standDownForLockout(); return; }
+
+            // Hidden or covered: FetLife will not load more until it is seen.
+            if (document.hidden) {
+                setBannerText('Paused: this tab is hidden or covered, and FetLife only loads more ' +
+                              'people on a tab you can see. It carries on when the tab is visible again.');
+                await sleep(1500);
+                continue;
+            }
+
+            // FetLife said no. Stop asking for a while, then go slower.
+            if (refusalCount > refusalsSeen) {
+                refusalsSeen = refusalCount;
+                s.refusals = (s.refusals || 0) + 1;
+                s.params.delay = Math.min(Math.round(s.params.delay * 1.5), 30000);
+                saveState(s);
+                setBannerText('FetLife refused a request for going too fast. Waiting ' +
+                    Math.round(COOL_MS / 1000) + 's, then carrying on with ' +
+                    (s.params.delay / 1000) + 's between loads.');
+                await sleep(COOL_MS);
+                continue;
+            }
 
             // Somewhere else - a profile opened by accident, say. Wait for the
             // list to come back rather than scrolling whatever page this is,
@@ -1236,7 +1589,8 @@
                 // stored twice) but do not count it as progress, or a reload
                 // would spend the load limit on people already scanned.
                 const retrace = !!s.grew && taken.size <= (s.highWater || 0);
-                const { profiles } = await harvestCards(fresh, s, known, !retrace);
+                const { profiles, added } = await harvestCards(fresh, s, known, !retrace);
+                s.added = (s.added || 0) + added;
                 if (firstBatch) {
                     firstBatch = false;
                     const fp = pageFingerprint(profiles);
@@ -1278,13 +1632,36 @@
                     console.log('[ASL] Load', s.loads, ':', fresh.length, 'cards,',
                                 totalCount, 'total matches,', s.scanned, 'scanned.');
 
+                    if (total !== null && taken.size >= total) {
+                        await finishCrawl(s, pageNum,
+                            'it reached the end of the list: all ' + total + ' people.');
+                        return;
+                    }
                     if (s.loads >= s.loadsWanted) {
                         await finishCrawl(s, pageNum,
                             'it reached the ' + s.loadsWanted + ' loads you asked for. ' +
                             'Raise "How many loads to crawl" to go further.');
                         return;
                     }
+                    if (s.loads % REST_EVERY === 0) {
+                        setBannerText(placePrefix(s) + 'Resting for ' + Math.round(REST_MS / 1000) +
+                            's after ' + s.loads + ' loads (' + s.scanned + ' people scanned, ' +
+                            s.requests + ' requests to FetLife so far), then carrying on.');
+                        await sleep(REST_MS);
+                        continue;
+                    }
                 }
+            }
+
+            // Hold to the pace that was asked for, measured in what FetLife
+            // actually received over the last minute rather than in loads.
+            const allowed = Math.max(2, Math.floor(60000 / Math.max(s.params.delay, 1000)));
+            if (requestsInLast(60000) >= allowed) {
+                setBannerText(placePrefix(s) + 'Holding the pace: ' + requestsInLast(60000) +
+                    ' requests reached FetLife in the last minute, and ' + (s.params.delay / 1000) +
+                    's between loads allows ' + allowed + '. Waiting a moment...');
+                await sleep(2000);
+                continue;
             }
 
             // Ask the page for more before giving up on it. Once a list has
@@ -1292,7 +1669,7 @@
             // question exactly once.
             const grown = (s.paged && !s.grew) ? { added: 0, note: '' }
                                                : await growPage(GROW_WAITS[Math.min(misses, GROW_WAITS.length - 1)], s);
-            if (grown.away) continue;           // the pause at the top handles it
+            if (grown.away || grown.hidden) continue;   // the pauses at the top handle these
             if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
@@ -1322,9 +1699,29 @@
                     await sleep(s.params.delay);
                     continue;
                 }
+                if (nearEnd(taken.size)) {
+                    await finishCrawl(s, pageNum, 'it reached the end of the list (' + taken.size +
+                        ' of the ' + total + ' people FetLife counts there).');
+                    return;
+                }
                 await finishCrawl(s, pageNum,
                     'FetLife stopped loading more people after ' + GROW_TRIES + ' tries (' +
-                    grown.note + ').');
+                    grown.note + (total !== null ? '; ' + taken.size + ' of ' + total + ' people loaded' : '') +
+                    ').', true);
+                return;
+            }
+            // A short list that is simply all there: nothing to scroll for,
+            // and no page to turn to. FetLife hands people over in lots of
+            // twenty, so a page that arrived with fewer and would not grow is
+            // a small town's whole list, whether or not the page says how many.
+            if (!s.paged && taken.size < FULL_BATCH) {
+                await finishCrawl(s, pageNum, 'it reached the end of the list (' + taken.size +
+                    (taken.size === 1 ? ' person).' : ' people).'));
+                return;
+            }
+            if (nearEnd(taken.size)) {
+                await finishCrawl(s, pageNum, 'it reached the end of the list (' + taken.size +
+                    ' of the ' + total + ' people FetLife counts there).');
                 return;
             }
             // It never grew, so try it as a list that pages - and remember
@@ -1348,13 +1745,18 @@
     // asked for" and "FetLife stopped handing over more people" look identical
     // from the outside - the scrolling just stops - and only one of them is a
     // problem. The reason stays on screen in the banner until it is closed.
-    async function finishCrawl(s, pageNum, why) {
+    async function finishCrawl(s, pageNum, why, short) {
+        if (why && s.refusals) {
+            why += ' FetLife refused ' + s.refusals + ' request' + (s.refusals === 1 ? '' : 's') +
+                   ' for going too fast along the way, and the search slowed down each time.';
+        }
         s.active = false;
         s.finishWhy = why || '';
         saveState(s);
         const prog = getProgress();
         prog.lastPageCrawled = pageNum;
         saveProgress(prog);
+        if (s.fromQueue && queueAdvance(s, why, short)) return;
         if (why) endBanner('Search finished: ' + why + ' ' + s.scanned + ' people scanned.', '#357');
         else removeCrawlBanner();
         onPhase1Complete(s);
@@ -1470,7 +1872,7 @@
         banner.className = 'asl-crawl-banner';
         banner.id = 'asl-crawl-banner';
         banner.innerHTML = `
-            <span id="asl-banner-text">ASL Search ${s.batch || ''} — starting — ${count} matches so far...</span>
+            <span id="asl-banner-text">${placePrefix(s)}ASL Search ${s.batch || ''} — starting — ${count} matches so far...</span>
             <button id="asl-banner-stop">Stop Search</button>
         `;
         document.body.prepend(banner);
@@ -1478,10 +1880,16 @@
         banner.querySelector('#asl-banner-stop').addEventListener('click', stopCrawl);
     }
 
+    function placePrefix(s) {
+        if (!s || !s.fromQueue) return '';
+        const q = getQueue();
+        return 'Place ' + (q ? (q.index + 1) + ' of ' + q.places.length + ': ' : '') + (s.placeName || '') + ' — ';
+    }
+
     function updateCrawlBanner(s, totalMatches, pageNum, onPage) {
         const el = document.getElementById('asl-banner-text');
         if (el) {
-            el.textContent = `ASL Search ${s.batch || ''} — Load ${s.loads || 0} of ${s.loadsWanted || '?'} (${onPage || 0} profiles on this page) — ${totalMatches} matches / ${s.scanned} scanned...`;
+            el.textContent = `${placePrefix(s)}ASL Search ${s.batch || ''} — Load ${s.loads || 0} of ${s.loadsWanted || '?'} (${onPage || 0} profiles on this page) — ${totalMatches} matches / ${s.scanned} scanned — ${s.requests || 0} requests to FetLife...`;
         }
     }
 
@@ -1495,6 +1903,7 @@
         prog.lastPageCrawled = getCurrentPageNumber();
         saveProgress(prog);
         console.warn('[ASL]', message);
+        if (s.fromQueue && queueAdvance(s, message, true)) return;
         endBanner(message, '#8a2');
         setStatus(message);
         loadAndDisplayResults();
@@ -1539,6 +1948,9 @@
 
     async function stopCrawl() {
         if (window._aslNavTimer) { clearTimeout(window._aslNavTimer); window._aslNavTimer = null; }
+        const q = getQueue();
+        if (q && q.active) { q.active = false; saveQueue(q); }
+        renderPlaces();
         const s = getSavedState();
         if (s) {
             s.active = false;
@@ -1670,8 +2082,74 @@
         const max = (parseFloat(el('asl-act-max')) || 6) * 1000;
         return randomDelay(min, Math.max(max, min + 1));
     }
+    // THE REQUEST METER. A "load" is this script's idea; a request is what
+    // FetLife counts. Every request to fetlife.com is logged here - the page's
+    // own (its list loading more people) through the browser's resource
+    // timings, and this script's through gmRequest - so the pace can be held
+    // to what was actually sent, and a screenshot can show the real number.
+    const reqLog = [];
+    let reqTotal = 0;
+    let refusalCount = 0;
+    let lastRefusalAt = 0;
+    function noteRequest(status) {
+        const now = Date.now();
+        reqTotal++;
+        reqLog.push(now);
+        while (reqLog.length && reqLog[0] < now - 600000) reqLog.shift();
+        if (status === 429 || status === 503) { refusalCount++; lastRefusalAt = now; }
+    }
+    function requestsInLast(ms) {
+        const since = Date.now() - ms;
+        let n = 0;
+        for (let i = reqLog.length - 1; i >= 0 && reqLog[i] >= since; i--) n++;
+        return n;
+    }
+    function watchRequests() {
+        try {
+            new PerformanceObserver(list => {
+                for (const e of list.getEntries()) {
+                    if (e.initiatorType !== 'fetch' && e.initiatorType !== 'xmlhttprequest') continue;
+                    if (!PACED_HOST.test(e.name || '')) continue;
+                    noteRequest(e.responseStatus || 0);
+                }
+            }).observe({ type: 'resource', buffered: false });
+        } catch (e) { console.warn('[ASL] request meter unavailable:', e); }
+    }
+
+    // FetLife's lockout page. Once it is showing, the only safe thing this
+    // script can do is nothing: every further request lengthens the next one.
+    function lockedOutPage() {
+        if (/\/locked(\/|$)/.test(window.location.pathname)) return true;
+        const head = (document.title || '') + ' ' +
+            [...document.querySelectorAll('h1, h2, h3')].slice(0, 6).map(h => h.textContent).join(' ');
+        return /temporarily locked out/i.test(head);
+    }
+    function standDownForLockout() {
+        localStorage.setItem(LOCKOUT_KEY, String(Date.now()));
+        if (window._aslNavTimer) { clearTimeout(window._aslNavTimer); window._aslNavTimer = null; }
+        activityCheckAbort = true;
+        const s = getSavedState();
+        if (s && s.active) { s.active = false; saveState(s); }
+        const q = getQueue();
+        if (q && q.active) { q.active = false; saveQueue(q); }
+        const msg = 'FetLife has locked the account out, so everything has been stopped. Nothing more ' +
+            'will be sent. Wait until the lockout ends before starting again, and go slower when you do.';
+        endBanner(msg, '#a33');
+        setStatus(msg);
+    }
+    // Asked before any search starts: was there a lockout a short while ago?
+    function okAfterLockout() {
+        const at = parseInt(localStorage.getItem(LOCKOUT_KEY) || '0', 10);
+        const mins = Math.round((Date.now() - at) / 60000);
+        if (!at || mins > 180) return true;
+        return confirm('FetLife locked this account out about ' + mins + ' minutes ago.\n\n' +
+            'Each lockout is longer than the last. Starting again too soon, or at the same pace, ' +
+            'risks another.\n\nStart anyway?');
+    }
+
     function gmRequest(opts) {
         if (!opts || !PACED_HOST.test(opts.url || '')) { GM_xmlhttpRequest(opts); return; }
+        noteRequest(0);
         const now = Date.now();
         const wait = Math.max(0, nextSlot - now);
         nextSlot = Math.max(now, nextSlot) + requestGap();
@@ -3489,7 +3967,22 @@
 
             if (repaired) await clearPhotoGiveUps();
 
+            watchRequests();
+            if (lockedOutPage()) {
+                // Stand down before anything can navigate or ask for anything.
+                standDownForLockout();
+                await loadAndDisplayResults();
+                return;
+            }
+
             const isSearching = checkForOngoingSearch();
+            if (!isSearching) {
+                // A run through the places picks itself up on each new page -
+                // unless a search of its own is merely paused on another page.
+                const paused = getSavedState();
+                const q = getQueue();
+                if (q && q.active && !(paused && paused.active)) queueGo(q);
+            }
 
             if (!isSearching) {
                 await loadAndDisplayResults();

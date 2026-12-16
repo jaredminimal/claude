@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.17.0**, working tree clean and pushed.
+script version **9.18.0**, working tree clean and pushed.
 
 ---
 
@@ -578,6 +578,52 @@ with no listeners - while the script itself keeps running. v9.17.0:
 - Photo downloads time out (25s) instead of hanging the crawl.
 - `browser.test.mjs` passed its wait options as `arg`, so every wait there ran
   on the 30s default. Fixed (`fn, null, { timeout }`).
+
+### 7.16 THIRD LOCKOUT, and the place queue (2026-12-16)
+
+**FetLife locked the account for about an hour (3rd lockout) at roughly 4,680
+people scanned in one scrolling search, with 2.5s between loads.** Cause not
+established. Two candidates: sheer volume (about 234 loads back to back in
+~15 minutes), and the scrolling itself - v9.14-9.17 prodded the list every
+600ms while waiting, with synthetic wheel events, and if FetLife's list asks
+its server each time its marker comes into view that is several requests per
+"load", none of which the script could see. **Treat 2.5s scrolling as known
+bad. Do not raise speeds without evidence, and never test speed on the live
+account casually - each lockout is longer than the last.**
+
+Also from Jared the same hour: the search stalls when Chrome is not in front.
+True, and it very likely explains the earlier "stopped at 280": Chrome does
+not draw a hidden or fully covered tab, and FetLife's list only loads more
+when it is drawn.
+
+v9.18.0:
+
+- **Request meter** (`noteRequest`, `watchRequests`): every fetch/XHR the PAGE
+  sends to fetlife.com is read off `PerformanceObserver` resource timings, and
+  this script's own go through `gmRequest`. The banner shows the count, a
+  governor holds the last minute to `60s / pause`, and a 429/503 is a refusal:
+  wait `COOL_MS`, then 1.5x the pause for the rest of the search.
+- `growPage` prods ONCE per `NUDGE_MS` (4s) and waits; no wheel events.
+- `document.hidden` pauses the search ("Paused: this tab is hidden") and is
+  never counted as a quiet wait.
+- Rest `REST_MS` (90s) every `REST_EVERY` (40) loads. Slider floor 3s,
+  default 4s.
+- `lockedOutPage()` / `standDownForLockout()`: on FetLife's lockout page the
+  search, the queue and any activity check stop and nothing navigates. The
+  time is kept (`asl_last_lockout`) and any start within 3 hours asks first.
+- `listTotal()` reads "Kinksters (N)". A list ends when N people are in hand,
+  or within 2% of N after a quiet wait, or when a page arrives with fewer than
+  `FULL_BATCH` (20) and will not grow. No more waiting to see.
+- **The place queue** (`asl_places`, `asl_place_queue`): 153 Arizona places
+  seeded, ticked by default, more can be pasted in as links. `startQueue` ->
+  `queueGo` opens each place's /kinksters page, `beginQueueSearch` runs it
+  with the form's filters under ONE batch number for the whole run,
+  `finishCrawl`/`haltCrawl` hand over to `queueAdvance`, which logs the place
+  and moves on. Three lists cut short in a row stops the run. Stop Search
+  stops the queue; "Resume places from X" picks it up. Activity is checked
+  once, at the end.
+- `TEST_HOOKS` (`localStorage asl_test_hooks`) shortens waits for the suites
+  only.
 
 ### 7.6 The strategic question, answered 2026-09-20
 

@@ -17,7 +17,8 @@ window.GM_xmlhttpRequest = function(opts){
     opts.onload && opts.onload(o);
   }).catch(e => opts.onerror && opts.onerror(e));
 };
-window.unsafeWindow = window;`;
+window.unsafeWindow = window;
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({growWaits:[2500,3000,3500],coolMs:1500,placePauseMs:500,nudgeMs:600,delayMs:1000,fullBatch:8,restEvery:1000})); } catch (e) {}`;
 const WRAPPED = SHIMS + `
 (function(){ function go(){ ${SCRIPT} }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
@@ -25,6 +26,7 @@ const WRAPPED = SHIMS + `
 
 let MODE = 'broken';
 let served = [];
+let servedPaths = [];
 let fails = 0, checks = 0;
 const ok = (label, cond, extra='') => {
   checks++; if (!cond) fails++;
@@ -49,11 +51,19 @@ await ctx.route('**://*fetlife.com/**', async route => {
   const cors = { 'Access-Control-Allow-Origin': '*' };
   if (u.hostname.endsWith('cdn.fetlife.com'))
     return route.fulfill({ status:200, contentType:'image/jpeg', body:M.jpegFor('x'), headers:cors });
+  if (u.pathname.includes('throttle-probe'))
+    return route.fulfill({ status:429, contentType:'text/plain', body:'slow down' });
+  if (MODE === 'places' && u.pathname.includes('/kinksters')) {
+    const slug = (u.pathname.match(/\/arizona\/([a-z-]+)\/kinksters/) || [])[1] || '';
+    servedPaths.push(slug || '(state)');
+    return route.fulfill({ status:200, contentType:'text/html',
+      body: slug === 'lockedtown' ? M.lockedPage() : M.placePage(slug) });
+  }
   if (u.pathname.includes('/kinksters')) {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky' };
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky', counted: 'counted', throttled: 'throttled' };
     if (shapes[MODE])
       return route.fulfill({ status:200, contentType:'text/html',
         body:M.infiniteKinkstersPage(shapes[MODE]) });
@@ -90,7 +100,7 @@ async function crawl(mode, loads) {
     state = await page.evaluate(() => {
       const s = (() => { try { return JSON.parse(localStorage.getItem('asl_search_state')||'{}'); } catch(e){ return {}; } })();
       const b = document.getElementById('asl-crawl-banner');
-      return { active: !!s.active, banner: b ? b.textContent : '',
+      return { active: !!s.active, delay: (s.params || {}).delay, banner: b ? b.textContent : '',
                status: (document.getElementById('asl-status')||{}).textContent || '' };
     }).catch(() => null);
     if (state && !state.active) break;
@@ -347,6 +357,102 @@ async function untilDone(page, ms) {
   const after = await page.evaluate(() => document.getElementById('asl').classList.contains('open'));
   ok('and the ASL button works again', before !== after, before + ' -> ' + after);
   await ctx.close();
+}
+
+// ---- knowing where a list ends, and being told to slow down -----------------
+{
+  const t0 = Date.now();
+  const counted = await crawl('counted', 10);
+  ok('a list that says how many people it holds ends when it has them all, without waiting to see',
+     counted.stored === M.PROFILES.length && /reached the end of the list: all \d+ people/.test(counted.banner) &&
+     Date.now() - t0 < 25000,
+     counted.stored + ' stored in ' + Math.round((Date.now() - t0) / 1000) + 's: ' + counted.banner.slice(0, 120));
+}
+{
+  const throttled = await crawl('throttled', 10);
+  ok('a "too many requests" answer is noticed, waited out, and the search still finishes',
+     throttled.stored === M.PROFILES.length, throttled.stored + ' of ' + M.PROFILES.length + ' stored');
+  ok('and the search says so and slows itself down',
+     /refused 1 request/.test(throttled.banner) && throttled.delay > 1000,
+     'delay now ' + throttled.delay + 'ms; ' + throttled.banner.slice(-170));
+}
+
+// A tab that is hidden or covered. FetLife does not load more there, so the
+// search waits instead of counting that as the list having ended.
+{
+  const { ctx, page } = await startedSearch(10);
+  await page.evaluate(() => {
+    window.__hide = true;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__hide });
+  });
+  await page.waitForTimeout(4000);
+  const h1 = await searchState(page);
+  await page.waitForTimeout(8000);          // longer than every wait added together
+  const h2 = await searchState(page);
+  ok('on a hidden tab the search pauses and says so',
+     h2.active && /Paused: this tab is hidden/.test(h2.banner), h2.banner.slice(0, 100));
+  ok('and does not prod the list while it cannot be seen', h2.cards === h1.cards,
+     h1.cards + ' cards, then ' + h2.cards);
+  await page.evaluate(() => { window.__hide = false; });
+  const st = await untilDone(page, 120000);
+  ok('visible again, it carries on to the end', st.stored === M.PROFILES.length,
+     st.stored + ' of ' + M.PROFILES.length + ' stored');
+  await ctx.close();
+}
+
+// ---- many places in a row ----------------------------------------------------
+async function runPlaces(names) {
+  MODE = 'places'; served = []; servedPaths = [];
+  const ctx = await freshContext();
+  const page = await ctx.newPage();
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await page.evaluate(list => {
+    localStorage.setItem('asl_places', JSON.stringify(list.map(n => ({
+      name: n, url: 'https://fetlife.com/p/united-states/arizona/' + n.toLowerCase(), on: true }))));
+  }, names);
+  await page.reload();
+  await page.waitForSelector('#asl-queue-go', { state: 'attached', timeout: 15000 });
+  servedPaths = [];
+  await page.evaluate(() => {
+    document.getElementById('asl-activity').value = '0';
+    document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
+    document.getElementById('asl-queue-go').click();
+  });
+  const until = Date.now() + 150000; let q = null;
+  while (Date.now() < until) {
+    q = await page.evaluate(() => JSON.parse(localStorage.getItem('asl_place_queue') || 'null')).catch(() => null);
+    if (q && !q.active) break;
+    await page.waitForTimeout(1000);
+  }
+  await page.waitForTimeout(1500);
+  const st = await searchState(page).catch(() => ({}));
+  const locked = await page.evaluate(() => localStorage.getItem('asl_last_lockout')).catch(() => null);
+  const ticks = await page.evaluate(() => document.querySelectorAll('#asl-places input').length).catch(() => -1);
+  await ctx.close();
+  return { q, st, paths: servedPaths.slice(), locked, ticks };
+}
+{
+  const r = await runPlaces(['Aguila', 'Ajo', 'Alpine']);
+  ok('the queue visits every ticked place, in order, without being driven',
+     r.paths.join(',') === 'aguila,ajo,alpine', r.paths.join(','));
+  ok('each place is read to its end and noted',
+     r.q && r.q.done.length === 3 && r.q.done[0].matches === 3 && r.q.done[1].scanned === 0 &&
+     r.q.done[2].matches === 5, JSON.stringify(r.q && r.q.done.map(d => [d.name, d.scanned, d.matches])));
+  ok('everyone from every place is stored', r.st.stored === 8, r.st.stored + ' stored');
+  ok('and it says when the whole run is finished',
+     /All 3 places searched: 8 people scanned, 8 new matches/.test(r.st.banner), (r.st.banner || '').slice(0, 140));
+  ok('a small town is not mistaken for a list that was cut short',
+     r.q && r.q.done.every(d => !d.short), JSON.stringify(r.q && r.q.done.map(d => d.why)));
+}
+{
+  // The second place answers with FetLife's lockout page.
+  const r = await runPlaces(['Aguila', 'Lockedtown', 'Alpine']);
+  ok('a lockout page stops the whole run', r.q && !r.q.active && /locked the account out/.test(r.st.banner || ''),
+     (r.st.banner || '').slice(0, 120));
+  ok('and nothing is asked for after it', !r.paths.includes('alpine'), r.paths.join(','));
+  ok('and the lockout is remembered, so the next start asks first', !!r.locked, String(r.locked));
 }
 
 await browser.close();

@@ -151,6 +151,7 @@ export function infiniteKinkstersPage(mode = 'scroll') {
   return `<!doctype html><html><head><title>Kinksters</title></head>
     <body${boxed ? ' style="margin:0;overflow:hidden"' : ''}>
     <header><img src="${HEADER_PIC}" alt="you"></header>
+    ${mode === 'counted' ? '<h2>Kinksters <span>(' + PROFILES.length + ')</span></h2>' : ''}
     ${boxed ? '<div id="scroller" style="height:80vh;overflow-y:auto">' : ''}
     <main id="list">${PROFILES.slice(0, SCROLL_BATCH).map(cardHtml).join('\n')}</main>
     <div style="height:1200px"></div>
@@ -172,7 +173,7 @@ export function infiniteKinkstersPage(mode = 'scroll') {
         window.__loads++;
         // 'flaky': after the second lot, go quiet for longer than one of the
         // crawl's waits - a slow answer, not the end of the list.
-        if ('${mode}' === 'flaky' && window.__loads === 2) window.__deadUntil = Date.now() + 14000;
+        if ('${mode}' === 'flaky' && window.__loads === 2) window.__deadUntil = Date.now() + 4000;
         const list = document.getElementById('list');
         for (const p of next) {
           const d = document.createElement('div');
@@ -210,9 +211,42 @@ export function infiniteKinkstersPage(mode = 'scroll') {
         // lazy list does - never instantly, so the crawl has to wait for it.
         new IntersectionObserver(function (entries) {
           if (Date.now() < (window.__deadUntil || 0)) return;
+          if (!entries.some(e => e.isIntersecting)) return;
+          // 'throttled': once, FetLife answers "too many requests" instead.
+          if ('${mode}' === 'throttled' && window.__loads === 2 && !window.__refused) {
+            window.__refused = true;
+            fetch('/p/throttle-probe').catch(function () {});
+            return;
+          }
           if (entries.some(e => e.isIntersecting)) setTimeout(appendMore, 250);
         }).observe(document.getElementById('sentinel'));
       }
     <\/script>
   </body></html>`;
+}
+
+// ---------------------------------------------------------------------------
+// Town pages for a run through several places: a short, complete list under
+// the heading FetLife prints, "Kinksters (N)". One town is empty; one is the
+// lockout page, which is what every address turns into once FetLife has had
+// enough.
+// ---------------------------------------------------------------------------
+export const PLACE_PEOPLE = { aguila: 3, ajo: 0, alpine: 5 };
+
+export function placePage(slug) {
+  const n = PLACE_PEOPLE[slug] || 0;
+  const people = Array.from({ length: n }, (_, i) => ({
+    nick: slug + '-p' + i, age: 30 + i, gender: 'F', role: 'Switch', city: slug,
+    attachment: 800000 + slug.length * 100 + i,
+  }));
+  return `<!doctype html><html><head><title>Kinksters living in ${slug}</title></head><body>
+    <header><img src="${HEADER_PIC}" alt="you"></header>
+    <h2>Kinksters <span>(${n})</span></h2>
+    <main>${people.map(cardHtml).join('\n') || '<p>Nobody here yet.</p>'}</main>
+  </body></html>`;
+}
+
+export function lockedPage() {
+  return `<!doctype html><html><head><title>Temporarily Locked Out | FetLife</title></head><body>
+    <h1>Temporarily Locked Out</h1><p>You've tripped our security system.</p></body></html>`;
 }
