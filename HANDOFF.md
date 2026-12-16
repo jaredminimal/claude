@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.18.0**, working tree clean and pushed.
+script version **9.19.0**, working tree clean and pushed.
 
 ---
 
@@ -624,6 +624,40 @@ v9.18.0:
   once, at the end.
 - `TEST_HOOKS` (`localStorage asl_test_hooks`) shortens waits for the suites
   only.
+
+### 7.17 Review features: filters, marks, backup, Settings (v9.19.0)
+
+Built during the lockout, all asked for by Jared.
+
+- **One view, two users.** `viewOf(tab, base)` decides what a tab shows from
+  the search dropdown, the name box, the dead-end toggle and the new filters
+  (`readViewFilters` / `applyViewFilters`: age range, places comma-separated,
+  role, mark). `loadAndDisplayResults` draws from it and `recheckShown(tab)`
+  acts on it, so "Re-check the people shown (N profiles)" is exactly the list
+  on screen. `recheckByAge`, `recheckLastN` and their controls are gone.
+- **Marks** on each record: `starred` (bool), `messaged` (ISO date or null),
+  `skipped` (bool). `toggleMark` redraws the card in place. Skipped people are
+  out of every list except the mark filter "Skipped". CSV export carries them.
+- **Backup / restore** (`backupLibrary`, `restoreLibrary`): one `.aslbackup`
+  file, a JSON object per line - header, `r` records, `s` seen names, `a`
+  photos (optional), `p` places - written and read in pieces. Restore only
+  ADDS what is missing; nothing present is changed. A file with no header
+  line is refused.
+- **Settings tab** holds check limit, activity delay, backup/restore, CSV
+  export/import, remove-deleted and Clear All. Results keeps what narrows and
+  checks the list.
+- Review fixes before shipping: the request ceiling is 2x one-per-pause (the
+  page's own background requests are in the count); 403 counts as a refusal;
+  a quiet wait that coincided with a refusal is a refusal, not a step toward
+  "the list ended"; three refusals in one search halt it; lockouts met by the
+  activity check or photo worker are remembered; every check button asks
+  after a recent lockout.
+- `tests/features.test.mjs` (32 checks) covers all of it, including a backup
+  made in one browser context and restored in another.
+
+**Nothing in 9.18 or 9.19 has run on the live site.** The account was locked
+out while they were built. First live run should be ONE small town from the
+place list at the default 4s, watching the request count in the banner.
 
 ### 7.6 The strategic question, answered 2026-09-20
 

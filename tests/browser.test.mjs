@@ -144,7 +144,7 @@ await page.waitForSelector('#asl-btn', { timeout: 15000 });
 head('PANEL');
 await page.click('#asl-btn');
 ok('the panel opens', await page.isVisible('#asl'));
-ok('all three tabs are there', (await page.$$('#asl-tabs button')).length === 3);
+ok('all four tabs are there', (await page.$$('#asl-tabs button')).length === 4);
 
 // Fast but measurable: every paced request should land ~1s apart.
 await page.evaluate(() => {
@@ -434,6 +434,7 @@ await page.uncheck('#asl-show-hidden');
 await page.waitForTimeout(500);
 
 head('REMOVING DELETED ACCOUNTS');
+await showTab(page, 'settings');      // clean-up lives on the Settings tab now
 await page.click('#asl-remove-gone');
 await page.waitForTimeout(1200);
 const afterRemove = await page.evaluate(async () => {
@@ -449,6 +450,7 @@ ok('the private one was NOT removed', afterRemove.privateKept);
 ok('its photo went with it - no orphan left', !afterRemove.orphanPic);
 
 head('FIND BOX still composes with everything');
+await showTab(page, 'results');       // back from the Settings tab
 await page.fill('#asl-find', 'member1');
 await page.waitForTimeout(700);
 const found = await page.$$eval('#asl-res .asl-r', es => es.map(e => e.dataset.nick));

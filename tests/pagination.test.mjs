@@ -63,7 +63,7 @@ await ctx.route('**://*fetlife.com/**', async route => {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky', counted: 'counted', throttled: 'throttled' };
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky', counted: 'counted', throttled: 'throttled', refusing: 'refusing' };
     if (shapes[MODE])
       return route.fulfill({ status:200, contentType:'text/html',
         body:M.infiniteKinkstersPage(shapes[MODE]) });
@@ -375,6 +375,14 @@ async function untilDone(page, ms) {
   ok('and the search says so and slows itself down',
      /refused 1 request/.test(throttled.banner) && throttled.delay > 1000,
      'delay now ' + throttled.delay + 'ms; ' + throttled.banner.slice(-170));
+}
+
+{
+  const refusing = await crawl('refusing', 10);
+  ok('a list that keeps refusing ends the search rather than hammering on',
+     !refusing.active && /refused requests 3 times/.test(refusing.banner) &&
+     refusing.stored === 2 * M.SCROLL_BATCH,
+     refusing.stored + ' stored; ' + refusing.banner.slice(0, 120));
 }
 
 // A tab that is hidden or covered. FetLife does not load more there, so the

@@ -213,6 +213,11 @@ export function infiniteKinkstersPage(mode = 'scroll') {
           if (Date.now() < (window.__deadUntil || 0)) return;
           if (!entries.some(e => e.isIntersecting)) return;
           // 'throttled': once, FetLife answers "too many requests" instead.
+          // 'refusing': from the second lot on, every ask is refused.
+          if ('${mode}' === 'refusing' && window.__loads >= 2) {
+            fetch('/p/throttle-probe?' + Date.now()).catch(function () {});
+            return;
+          }
           if ('${mode}' === 'throttled' && window.__loads === 2 && !window.__refused) {
             window.__refused = true;
             fetch('/p/throttle-probe').catch(function () {});

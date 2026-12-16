@@ -12,9 +12,9 @@ function lift(name) {
   }
   return src.slice(start, end);
 }
-const code = ['isDeadEnd','batchSummaries','batchLabel','timeOf','sortProfiles'].map(lift).join('\n');
-const { isDeadEnd, batchSummaries, batchLabel, sortProfiles } = new Function(code +
-  '\nreturn {isDeadEnd, batchSummaries, batchLabel, sortProfiles};')();
+const code = ['isDeadEnd','batchSummaries','batchLabel','timeOf','sortProfiles','applyViewFilters','viewFilterBits'].map(lift).join('\n');
+const { isDeadEnd, batchSummaries, batchLabel, sortProfiles, applyViewFilters, viewFilterBits } = new Function(code +
+  '\nreturn {isDeadEnd, batchSummaries, batchLabel, sortProfiles, applyViewFilters, viewFilterBits};')();
 
 // Synthetic library resembling the real one: 3 searches + pre-batch records,
 // with deleted / private / fine profiles mixed in.
@@ -86,3 +86,28 @@ const acts = [
 ];
 eq('Last active orders newest first and puts the undated last',
    sortProfiles(acts, 'activity').map(p => p.nickname), ['b', 'd', 'a', 'c']);
+
+// ---------------------------------------------------------------------------
+// Narrowing a list by age, place, role and mark.
+// ---------------------------------------------------------------------------
+const people = [
+  { nickname: 'a', age: 24, location: 'Phoenix, Arizona',    role: 'sub' },
+  { nickname: 'b', age: 31, location: 'Tempe, Arizona',      role: 'Switch', starred: true },
+  { nickname: 'c', age: 38, location: 'Scottsdale, Arizona', role: 'Dom', messaged: '2026-12-01T00:00:00Z' },
+  { nickname: 'd', age: 45, location: 'Phoenix, Arizona',    role: 'sub', skipped: true },
+  { nickname: 'e',          location: 'Mesa, Arizona',       role: 'sub' },          // age unknown
+];
+const F = o => Object.assign({ ageMin: null, ageMax: null, loc: '', role: '', mark: 'any' }, o);
+const names = (list) => list.map(p => p.nickname).join('');
+eq('with nothing set, everyone but the skipped is shown', names(applyViewFilters(people, F({}))), 'abce');
+eq('an age range keeps only people known to be inside it', names(applyViewFilters(people, F({ ageMin: 30, ageMax: 40 }))), 'bc');
+eq('a place matches anywhere in the location', names(applyViewFilters(people, F({ loc: 'phoenix' }))), 'a');
+eq('several places can be given, any one matching', names(applyViewFilters(people, F({ loc: 'tempe, scottsdale' }))), 'bc');
+eq('role matches without caring about case', names(applyViewFilters(people, F({ role: 'sub' }))), 'ae');
+eq('starred shows only the starred', names(applyViewFilters(people, F({ mark: 'starred' }))), 'b');
+eq('"not messaged yet" leaves out the messaged and the skipped', names(applyViewFilters(people, F({ mark: 'unmessaged' }))), 'abe');
+eq('the skipped are found only by asking for them', names(applyViewFilters(people, F({ mark: 'skipped' }))), 'd');
+eq('filters combine', names(applyViewFilters(people, F({ ageMax: 35, role: 'sub', loc: 'phoenix' }))), 'a');
+eq('and the narrowing is put into words',
+   viewFilterBits(F({ ageMin: 25, ageMax: 35, loc: 'tempe', mark: 'unmessaged' })),
+   ['age 25-35', 'in "tempe"', 'not messaged yet']);

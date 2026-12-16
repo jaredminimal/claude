@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.18.0
+// @version        9.19.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -219,6 +219,20 @@
         });
     }
 
+    // Photos on their own, for a restore. dbPutResults is the door for a
+    // photo that arrives WITH its record; a backup hands them over separately.
+    async function dbPutAvatars(list) {
+        if (!list || !list.length) return;
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(AVATAR_STORE, 'readwrite');
+            const store = tx.objectStore(AVATAR_STORE);
+            for (const p of list) if (p && p.nickname && p.avatar) store.put({ nickname: p.nickname, avatar: p.avatar });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
     async function dbGetAvatar(nickname) {
         const map = await dbGetAvatars([nickname]);
         return map.get(nickname) || '';
@@ -427,7 +441,7 @@
         #asl .hdr button{background:none;border:none;color:#fff;font-size:20px;cursor:pointer}
         #asl .body{padding:14px;overflow-y:auto;flex:1}
         #asl label.fl{display:block;margin-bottom:4px;font-weight:500;color:#aaa;font-size:11px;text-transform:uppercase;letter-spacing:.5px}
-        #asl input[type=number],#asl input[type=text],#asl select,#asl textarea{width:100%;padding:7px 10px;margin-bottom:10px;background:#16213e;border:1px solid #333;border-radius:6px;color:#e0e0e0;font-size:13px;box-sizing:border-box;font-family:inherit}
+        #asl input[type=number],#asl input[type=text],#asl input[type=search],#asl select,#asl textarea{width:100%;padding:7px 10px;margin-bottom:10px;background:#16213e;border:1px solid #333;border-radius:6px;color:#e0e0e0;font-size:13px;box-sizing:border-box;font-family:inherit}
         #asl input:focus,#asl select:focus,#asl textarea:focus{outline:none;border-color:#c22}
         #asl .cg{display:flex;flex-wrap:wrap;gap:4px 8px;margin-bottom:10px;max-height:80px;overflow-y:auto;padding:4px;background:#16213e;border-radius:6px}
         #asl .cg label{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:#ccc;cursor:pointer;white-space:nowrap}
@@ -492,6 +506,26 @@
         document.body.appendChild(btn);
         uiButton = btn;
 
+        // The same narrowing controls on Results and on Active.
+        const filterRows = p => `
+                    <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+                        <label class="fl" style="margin:0;white-space:nowrap">Age</label>
+                        <input type="number" id="${p}amin" min="18" max="200" placeholder="min" style="width:62px;margin:0">
+                        <label class="fl" style="margin:0">to</label>
+                        <input type="number" id="${p}amax" min="18" max="200" placeholder="max" style="width:62px;margin:0">
+                        <select id="${p}mark" style="margin:0;flex:1;min-width:0">
+                            <option value="any">Everyone</option>
+                            <option value="starred">Starred</option>
+                            <option value="unmessaged">Not messaged yet</option>
+                            <option value="messaged">Messaged</option>
+                            <option value="skipped">Skipped</option>
+                        </select>
+                    </div>
+                    <div style="display:flex;gap:6px;align-items:center;margin:4px 0 6px">
+                        <input type="search" id="${p}loc" placeholder="place: phoenix, tempe" style="margin:0;flex:1;min-width:0">
+                        <input type="search" id="${p}role" placeholder="role: sub" style="margin:0;flex:1;min-width:0">
+                    </div>`;
+
         const panel = document.createElement('div');
         panel.id = 'asl';
         uiPanel = panel;
@@ -502,6 +536,7 @@
                     <button class="on" data-t="search">Search</button>
                     <button data-t="results">Results <span id="asl-rtab-count"></span></button>
                     <button data-t="active">Active <span id="asl-atab-count"></span></button>
+                    <button data-t="settings">Settings</button>
                 </div>
                 <div id="asl-migrate" style="display:none;margin-bottom:8px;padding:8px 10px;background:#16213e;border-radius:6px;font-size:12px;color:#ccc"></div>
                 <div id="asl-activity-progress"></div>
@@ -582,33 +617,15 @@
                         <input type="search" id="asl-find" placeholder="type a name…" style="margin:0;flex:1">
                     </div>
                     <label class="fl" id="asl-hidden-wrap" style="display:none;margin:6px 0 0;text-transform:none;letter-spacing:0;font-size:12px;color:#999;font-weight:400"><input type="checkbox" id="asl-show-hidden"> Show deleted &amp; private (<span id="asl-hidden-n">0</span>)</label>
-                    <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
-                        <label class="fl" style="margin:0;white-space:nowrap">Check last</label>
-                        <input type="number" id="asl-check-limit" min="1" max="99999" value="5000" style="width:80px;margin:0">
-                        <label class="fl" style="margin:0;white-space:nowrap">unchecked</label>
-                    </div>
-                    <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
-                        <label class="fl" style="margin:0;white-space:nowrap">Delay</label>
-                        <input type="number" id="asl-act-min" min="1" max="60" step="0.5" value="3" style="width:60px;margin:0">
-                        <label class="fl" style="margin:0;white-space:nowrap">to</label>
-                        <input type="number" id="asl-act-max" min="1" max="120" step="0.5" value="6" style="width:60px;margin:0">
-                        <label class="fl" style="margin:0;white-space:nowrap">sec / request</label>
-                    </div>
-                    <p style="font-size:11px;color:#c66;margin:2px 0 6px">Going below ~3s risks a FetLife lockout. A profile costs one request, or two when its photo has to be fetched from the profile page.</p>
+                    ${filterRows('asl-f-')}
                     <button class="asl-b" id="asl-check-activity">Check Activity Now</button>
                     <button class="asl-b" id="asl-retry-failed" style="background:#d80;color:#fff;display:none">Retry Failed Checks</button>
-                    <button class="asl-b" id="asl-csv">Export All to CSV</button>
-                    <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
-                    <input type="file" id="asl-import-file" accept=".csv" style="display:none">
-                    <div id="asl-seen-count"></div>
-                    <button class="asl-b" id="asl-remove-gone" style="background:#853;color:#fff;display:none">Remove deleted accounts</button>
-                    <button class="asl-b" id="asl-clear">Clear All Results</button>
                     <div id="asl-rcount"></div>
                     <div id="asl-health" style="font-size:11px;color:#89a;margin:2px 0 6px;line-height:1.5"></div>
                     <div id="asl-res"></div>
                 </div>
                 <div class="asl-tab" id="asl-t-active">
-                    <p style="font-size:12px;color:#999;margin:0 0 8px">Profiles confirmed active within your threshold. Re-check to refresh their activity &amp; photos.</p>
+                    <p style="font-size:12px;color:#999;margin:0 0 8px">Profiles confirmed active within your threshold. Narrow the list, then re-check exactly the people shown.</p>
                     <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
                         <label class="fl" style="margin:0;white-space:nowrap">Search</label>
                         <select id="asl-active-batch" style="margin:0;flex:1;min-width:0"><option value="all">All searches</option></select>
@@ -628,25 +645,44 @@
                         <input type="search" id="asl-active-find" placeholder="type a name…" style="margin:0;flex:1">
                     </div>
                     <label class="fl" id="asl-active-hidden-wrap" style="display:none;margin:6px 0 0;text-transform:none;letter-spacing:0;font-size:12px;color:#999;font-weight:400"><input type="checkbox" id="asl-active-show-hidden"> Show deleted &amp; private (<span id="asl-active-hidden-n">0</span>)</label>
-                    <div class="sec">Re-check by Age</div>
-                    <div class="row">
-                        <div><label class="fl">Min Age</label><input type="number" id="asl-recheck-amin" min="18" max="200" value="18" style="margin-bottom:4px"></div>
-                        <div><label class="fl">Max Age</label><input type="number" id="asl-recheck-amax" min="18" max="200" value="99" style="margin-bottom:4px"></div>
-                    </div>
-                    <button class="asl-b" id="asl-recheck" style="background:#d80;color:#fff;margin-top:0">Re-check by Age</button>
-                    <div class="sec">Re-check by Range</div>
-                    <div style="display:flex;gap:8px;align-items:center">
-                        <label class="fl" style="margin:0;white-space:nowrap">Active #</label>
-                        <input type="number" id="asl-recheck-from" min="1" max="99999" value="1" style="width:70px;margin:0">
-                        <label class="fl" style="margin:0;white-space:nowrap">to</label>
-                        <input type="number" id="asl-recheck-to" min="1" max="99999" value="500" style="width:70px;margin:0">
-                    </div>
-                    <label class="fl" style="margin:4px 0"><input type="checkbox" id="asl-recheck-skip-pics" checked> Skip profiles that already have a saved pic</label>
-                    <button class="asl-b" id="asl-recheck-last" style="background:#d80;color:#fff;margin-top:0">Re-check Range (refresh pics)</button>
+                    ${filterRows('asl-af-')}
+                    <button class="asl-b" id="asl-active-recheck" style="background:#d80;color:#fff;display:none">Re-check the people shown</button>
+                    <label class="fl" id="asl-active-recheck-skip-wrap" style="display:none;margin:4px 0 0;text-transform:none;letter-spacing:0;font-size:12px;color:#999;font-weight:400"><input type="checkbox" id="asl-active-recheck-skip"> Skip ones that already have a photo and were checked in the last 14 days</label>
                     <button class="asl-b" id="asl-active-csv" style="background:#2a6;color:#fff">Export Active to CSV</button>
                     <div id="asl-photo-status" style="font-size:11px;color:#89a;margin:4px 0"></div>
                     <div id="asl-active-count"></div>
                     <div id="asl-active-res"></div>
+                </div>
+                <div class="asl-tab" id="asl-t-settings">
+                    <div class="sec">Activity checks</div>
+                    <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
+                        <label class="fl" style="margin:0;white-space:nowrap">Check last</label>
+                        <input type="number" id="asl-check-limit" min="1" max="99999" value="5000" style="width:80px;margin:0">
+                        <label class="fl" style="margin:0;white-space:nowrap">unchecked</label>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
+                        <label class="fl" style="margin:0;white-space:nowrap">Delay</label>
+                        <input type="number" id="asl-act-min" min="1" max="60" step="0.5" value="3" style="width:60px;margin:0">
+                        <label class="fl" style="margin:0;white-space:nowrap">to</label>
+                        <input type="number" id="asl-act-max" min="1" max="120" step="0.5" value="6" style="width:60px;margin:0">
+                        <label class="fl" style="margin:0;white-space:nowrap">sec / request</label>
+                    </div>
+                    <p style="font-size:11px;color:#c66;margin:2px 0 6px">Going below ~3s risks a FetLife lockout. A profile costs one request, or two when its photo has to be fetched from the profile page.</p>
+                    <div class="sec">Back up and restore</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">Everything lives in this browser on this computer. A backup file is how it survives a new computer or a cleared browser. Restoring only adds what is missing; it never changes or removes what is already here.</p>
+                    <label class="fl" style="margin:0 0 4px;text-transform:none;letter-spacing:0;font-size:12px;color:#999;font-weight:400"><input type="checkbox" id="asl-backup-pics" checked> Include photos (a much bigger file)</label>
+                    <button class="asl-b" id="asl-backup" style="background:#2a6;color:#fff;margin-top:0">Back up the whole library to a file</button>
+                    <button class="asl-b" id="asl-restore" style="background:#47a;color:#fff">Restore from a backup file</button>
+                    <input type="file" id="asl-restore-file" accept=".aslbackup,.txt,.json" style="display:none">
+                    <div id="asl-backup-status" style="font-size:12px;color:#9ab;margin-top:6px"></div>
+                    <div class="sec">Spreadsheet and skip list</div>
+                    <button class="asl-b" id="asl-csv" style="margin-top:0">Export All to CSV</button>
+                    <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
+                    <input type="file" id="asl-import-file" accept=".csv" style="display:none">
+                    <div id="asl-seen-count"></div>
+                    <div class="sec">Clean up</div>
+                    <button class="asl-b" id="asl-remove-gone" style="background:#853;color:#fff;display:none;margin-top:0">Remove deleted accounts</button>
+                    <button class="asl-b" id="asl-clear">Clear All Results</button>
                 </div>
             </div>
         `;
@@ -700,10 +736,10 @@
         // at two or three requests per profile, while the notes said one.
         // Refreshing photos IS wanted; being surprised by the request count is
         // not, and the pacer above now charges for it honestly.
-        document.getElementById('asl-check-activity').addEventListener('click', () => startActivityCheck(true));
+        document.getElementById('asl-check-activity').addEventListener('click', () => {
+            if (okAfterLockout()) startActivityCheck(true);
+        });
         document.getElementById('asl-retry-failed').addEventListener('click', retryFailedChecks);
-        document.getElementById('asl-recheck').addEventListener('click', recheckByAge);
-        document.getElementById('asl-recheck-last').addEventListener('click', recheckLastN);
         document.getElementById('asl-stop-activity').addEventListener('click', () => { activityCheckAbort = true; });
         document.getElementById('asl-sort').addEventListener('change', loadAndDisplayResults);
         document.getElementById('asl-active-sort').addEventListener('change', loadAndDisplayResults);
@@ -713,7 +749,22 @@
         document.getElementById('asl-show-hidden').addEventListener('change', loadAndDisplayResults);
         document.getElementById('asl-active-show-hidden').addEventListener('change', loadAndDisplayResults);
         document.getElementById('asl-remove-gone').addEventListener('click', removeGoneProfiles);
-        document.getElementById('asl-recheck-batch').addEventListener('click', recheckSelectedSearch);
+        document.getElementById('asl-recheck-batch').addEventListener('click', () => recheckShown('results'));
+        document.getElementById('asl-active-recheck').addEventListener('click', () => recheckShown('active'));
+        document.getElementById('asl-active-recheck-skip').addEventListener('change', loadAndDisplayResults);
+        let filterTimer = null;
+        for (const p of ['asl-f-', 'asl-af-']) {
+            for (const k of ['amin', 'amax', 'loc', 'role', 'mark']) {
+                const el = document.getElementById(p + k);
+                el.addEventListener(k === 'mark' ? 'change' : 'input', () => {
+                    clearTimeout(filterTimer);
+                    filterTimer = setTimeout(loadAndDisplayResults, 250);
+                });
+            }
+        }
+        document.getElementById('asl-backup').addEventListener('click', backupLibrary);
+        document.getElementById('asl-restore').addEventListener('click', () => document.getElementById('asl-restore-file').click());
+        document.getElementById('asl-restore-file').addEventListener('change', restoreLibrary);
         document.getElementById('asl-recheck-batch-skip').addEventListener('change', loadAndDisplayResults);
         let findTimer = null;
         for (const id of ['asl-find', 'asl-active-find']) {
@@ -1551,6 +1602,14 @@
                 s.refusals = (s.refusals || 0) + 1;
                 s.params.delay = Math.min(Math.round(s.params.delay * 1.5), 30000);
                 saveState(s);
+                if (s.refusals >= 3) {
+                    // Slowing down twice did not help. Carrying on is how a
+                    // refusal turns into a lockout.
+                    haltCrawl(s, 'Stopped: FetLife refused requests 3 times in this search, even after ' +
+                        'slowing down. That is the step before a lockout, so the search has ended ' +
+                        'itself. Leave it a good while before trying again.');
+                    return;
+                }
                 setBannerText('FetLife refused a request for going too fast. Waiting ' +
                     Math.round(COOL_MS / 1000) + 's, then carrying on with ' +
                     (s.params.delay / 1000) + 's between loads.');
@@ -1655,7 +1714,11 @@
 
             // Hold to the pace that was asked for, measured in what FetLife
             // actually received over the last minute rather than in loads.
-            const allowed = Math.max(2, Math.floor(60000 / Math.max(s.params.delay, 1000)));
+            // The count includes whatever else the page asks FetLife for on its
+            // own (notifications and the like), so the ceiling is twice one
+            // request per pause: enough room for that, and still a stop on a
+            // list that turns out to cost several requests per load.
+            const allowed = 2 * Math.max(2, Math.floor(60000 / Math.max(s.params.delay, 1000)));
             if (requestsInLast(60000) >= allowed) {
                 setBannerText(placePrefix(s) + 'Holding the pace: ' + requestsInLast(60000) +
                     ' requests reached FetLife in the last minute, and ' + (s.params.delay / 1000) +
@@ -1670,6 +1733,9 @@
             const grown = (s.paged && !s.grew) ? { added: 0, note: '' }
                                                : await growPage(GROW_WAITS[Math.min(misses, GROW_WAITS.length - 1)], s);
             if (grown.away || grown.hidden) continue;   // the pauses at the top handle these
+            // Nothing came because FetLife said no: that is a refusal to be
+            // waited out and counted, not a quiet list on its way to "ended".
+            if (!grown.added && refusalCount > refusalsSeen) continue;
             if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
@@ -2096,7 +2162,7 @@
         reqTotal++;
         reqLog.push(now);
         while (reqLog.length && reqLog[0] < now - 600000) reqLog.shift();
-        if (status === 429 || status === 503) { refusalCount++; lastRefusalAt = now; }
+        if (status === 429 || status === 503 || status === 403) { refusalCount++; lastRefusalAt = now; }
     }
     function requestsInLast(ms) {
         const since = Date.now() - ms;
@@ -2767,49 +2833,6 @@
                  lockedOut: false, candidateCount };
     }
 
-    async function recheckByAge() {
-        const minAge = parseInt(document.getElementById('asl-recheck-amin').value) || 18;
-        const maxAge = parseInt(document.getElementById('asl-recheck-amax').value) || 99;
-        const skipWithPics = document.getElementById('asl-recheck-skip-pics').checked;
-        let active = await getActiveSet(skipWithPics);
-        const toReset = active.filter(p => p.age >= minAge && p.age <= maxAge);
-
-        if (toReset.length === 0) {
-            setStatus('No active profiles found in age range ' + minAge + '-' + maxAge + (skipWithPics ? ' (without a saved pic)' : ''));
-            return;
-        }
-
-        for (const p of toReset) { p.activityChecked = false; p.checkedAt = null; }
-        await dbPutResults(toReset);
-        setStatus('Re-checking ' + toReset.length + ' active profiles (age ' + minAge + '-' + maxAge + ') with avatar refresh...');
-        await loadAndDisplayResults();
-        setTimeout(() => startActivityCheck(true, toReset), 500);
-    }
-
-    async function recheckLastN() {
-        let from = parseInt(document.getElementById('asl-recheck-from').value) || 1;
-        let to = parseInt(document.getElementById('asl-recheck-to').value) || 500;
-        if (from > to) { const t = from; from = to; to = t; }
-        const skipWithPics = document.getElementById('asl-recheck-skip-pics').checked;
-        let active = await getActiveSet(skipWithPics);
-        // Order to match the Active tab's current sort
-        const activeSort = (document.getElementById('asl-active-sort') || {}).value || 'activity';
-        active = sortProfiles(active, activeSort);
-        const toReset = active.slice(from - 1, to);
-        console.log('[ASL] Re-check range #' + from + '-' + to + ' (sort=' + activeSort + ', skipPics=' + skipWithPics + '):', toReset.map(p => p.nickname));
-
-        if (toReset.length === 0) {
-            setStatus('No active profiles in range ' + from + '-' + to + ' (only ' + active.length + ' active' + (skipWithPics ? ' without a pic' : '') + ').');
-            return;
-        }
-
-        for (const p of toReset) { p.activityChecked = false; p.checkedAt = null; }
-        await dbPutResults(toReset);
-        setStatus('Re-checking active profiles #' + from + '-' + to + ' (' + toReset.length + ') with avatar refresh...');
-        await loadAndDisplayResults();
-        setTimeout(() => startActivityCheck(true, toReset), 500);
-    }
-
     async function startActivityCheck(refreshAvatars, explicitProfiles) {
         // Never two checks at once. One that has been told to stop can still
         // be inside its wait, so give it a moment to finish before starting.
@@ -2900,6 +2923,7 @@
             if (result.lockedOut || lockoutDetected) {
                 lockoutDetected = true;
                 activityCheckAbort = true;
+                localStorage.setItem(LOCKOUT_KEY, String(Date.now()));
                 progressEl.innerHTML = '<strong style="color:#f66">⛔ STOPPED — FetLife temporarily locked your account.</strong><br>' +
                     'Wait until the lockout expires, then increase the delay before running again. ' +
                     'Checked ' + (checked - 1) + ' of ' + total + ' before stopping.';
@@ -3026,33 +3050,38 @@
         return lo === hi ? fmt(lo) : fmt(lo) + ' to ' + fmt(hi);
     }
 
-    async function recheckSelectedSearch() {
-        const sel = ((document.getElementById('asl-batch') || {}).value) || 'all';
-        if (sel === 'all') return;
-        const label = sel === '0' ? 'the earlier results' : 'Search ' + sel;
-        const skip = !!(document.getElementById('asl-recheck-batch-skip') || {}).checked;
-
+    // Re-check exactly the people a tab is showing: whatever the search
+    // dropdown, the name box and the age / place / role / mark filters leave.
+    // Both tabs get their list from viewOf, the same function that draws it,
+    // so what is re-checked is what is on screen and nothing else.
+    async function recheckShown(tab) {
+        if (!okAfterLockout()) return;
         const all = await dbGetAllResults();
+        const view = viewOf(tab, tab === 'active' ? activeOf(all) : all);
+        const skipId = tab === 'active' ? 'asl-active-recheck-skip' : 'asl-recheck-batch-skip';
+        const skip = !!(document.getElementById(skipId) || {}).checked;
         // Deleted and private profiles are never re-requested: they cannot
         // resolve, and asking again only spends requests.
-        let list = all.filter(p => String(p.batch || 0) === sel && !isDeadEnd(p));
+        let list = view.list.filter(p => !isDeadEnd(p));
         const total = list.length;
         if (skip) {
             const have = await dbGetAvatarKeys();
             const freshAfter = freshCheckCutoff();
             list = list.filter(p => needsRecheck(p, have, freshAfter));
         }
+        const where = view.scope === 'the people shown' ? 'the list shown' : view.scope;
         if (!list.length) {
             alert(total
-                ? 'Nothing to do in ' + label + ' - all ' + total +
+                ? 'Nothing to do in ' + where + ' - all ' + total +
                   ' profiles already have a photo and a recent check.\n\n' +
                   'Untick the skip box to force all of them through again.'
-                : 'There are no profiles in ' + label + ' to check.');
+                : 'There are no profiles in ' + where + ' to check.');
             return;
         }
         const ok = confirm(
             'Re-check ' + list.length + ' profile' + (list.length === 1 ? '' : 's') +
-            ' in ' + label + '?\n\n' +
+            ' in ' + where + '?\n\n' +
+            (view.bits.length ? 'Narrowed to: ' + view.bits.join(', ') + '.\n\n' : '') +
             'This fetches their latest activity AND their photo, so they land in the ' +
             'Active tab properly.\n\n' +
             'At your current delay this takes roughly ' + estimateMinutes(list.length) + '. ' +
@@ -3237,6 +3266,83 @@
     // is people who can actually be reviewed.
     function isDeadEnd(p) {
         return !!(p.gone || p.restricted);
+    }
+
+    // ---- narrowing a list -------------------------------------------------
+    function readViewFilters(prefix) {
+        const v = k => ((document.getElementById(prefix + k) || {}).value || '').trim();
+        return { ageMin: parseInt(v('amin'), 10) || null, ageMax: parseInt(v('amax'), 10) || null,
+                 loc: v('loc').toLowerCase(), role: v('role').toLowerCase(), mark: v('mark') || 'any' };
+    }
+
+    // Skipped people are out of every list except the one that asks for them.
+    // A person whose age is not known cannot be said to fall inside a range,
+    // so an age filter leaves them out. Several places can be given, comma
+    // separated, and any one of them matching is enough.
+    function applyViewFilters(list, f) {
+        const places = (f.loc || '').split(',').map(t => t.trim()).filter(Boolean);
+        return list.filter(p => {
+            if (f.ageMin && !(p.age >= f.ageMin)) return false;
+            if (f.ageMax && !(p.age <= f.ageMax)) return false;
+            if (places.length && !places.some(t => (p.location || '').toLowerCase().includes(t))) return false;
+            if (f.role && !(p.role || '').toLowerCase().includes(f.role)) return false;
+            if (f.mark === 'skipped') return !!p.skipped;
+            if (p.skipped) return false;
+            if (f.mark === 'starred') return !!p.starred;
+            if (f.mark === 'messaged') return !!p.messaged;
+            if (f.mark === 'unmessaged') return !p.messaged;
+            return true;
+        });
+    }
+
+    function viewFilterBits(f) {
+        const bits = [];
+        if (f.ageMin && f.ageMax) bits.push('age ' + f.ageMin + '-' + f.ageMax);
+        else if (f.ageMin) bits.push('age ' + f.ageMin + '+');
+        else if (f.ageMax) bits.push('age up to ' + f.ageMax);
+        if (f.loc) bits.push('in "' + f.loc + '"');
+        if (f.role) bits.push('role "' + f.role + '"');
+        const marks = { starred: 'starred', messaged: 'messaged', unmessaged: 'not messaged yet', skipped: 'skipped' };
+        if (marks[f.mark]) bits.push(marks[f.mark]);
+        return bits;
+    }
+
+    function activeOf(results) {
+        const activityDays = parseInt((document.getElementById('asl-activity') || {}).value) || 90;
+        const cutoff = new Date();
+        cutoff.setDate(cutoff.getDate() - activityDays);
+        return results.filter(p => p.activityChecked && p.lastActivity && new Date(p.lastActivity) >= cutoff);
+    }
+
+    // What a tab shows, and how to say what it has been narrowed to. The
+    // lists are drawn from this and the re-check buttons act on this, so the
+    // two cannot disagree about who is on screen.
+    function viewOf(tab, base) {
+        const ids = tab === 'active'
+            ? { batch: 'asl-active-batch', find: 'asl-active-find', dead: 'asl-active-show-hidden', f: 'asl-af-' }
+            : { batch: 'asl-batch', find: 'asl-find', dead: 'asl-show-hidden', f: 'asl-f-' };
+        const q = ((document.getElementById(ids.find) || {}).value || '').trim().toLowerCase();
+        const showDead = !!(document.getElementById(ids.dead) || {}).checked;
+        const dead = base.filter(isDeadEnd).length;
+        const pool = showDead ? base : base.filter(p => !isDeadEnd(p));
+        const batch = syncBatchOptions(ids.batch, batchSummaries(pool));
+        const f = readViewFilters(ids.f);
+        let named = batch === 'all' ? pool : pool.filter(p => String(p.batch || 0) === batch);
+        if (q) named = named.filter(p => (p.nickname || '').toLowerCase().includes(q));
+        const list = applyViewFilters(named, f);
+        const skippedHidden = f.mark === 'skipped' ? 0
+            : applyViewFilters(named, Object.assign({}, f, { mark: 'skipped' })).length;
+        const fBits = viewFilterBits(f);
+        const bits = [];
+        if (batch !== 'all') bits.push(batch === '0' ? 'earlier results' : 'Search ' + batch);
+        if (q) bits.push('matching "' + q + '"');
+        bits.push(...fBits);
+        const hiddenBits = [];
+        if (!showDead && dead) hiddenBits.push(dead + ' deleted/private hidden');
+        if (skippedHidden) hiddenBits.push(skippedHidden + ' skipped hidden');
+        const scope = (batch !== 'all' && !q && !fBits.length)
+            ? (batch === '0' ? 'earlier results' : 'Search ' + batch) : 'the people shown';
+        return { list, bits, hiddenBits, batch, dead, scope, narrowed: bits.length > 0 };
     }
 
     // One entry per search run, newest first. There is no stored batch
@@ -3471,7 +3577,11 @@
                 const trace = [];
                 try { res = await photoPipeline(job.nickname, trace); }
                 catch(e) { console.error('[ASL] photo fill failed for', job.nickname, e); }
-                if (res && res.lockedOut) { lockoutDetected = true; break; }
+                if (res && res.lockedOut) {
+                    lockoutDetected = true;
+                    localStorage.setItem(LOCKOUT_KEY, String(Date.now()));
+                    break;
+                }
                 if (res && res.lastActivity) await saveActivity(job.nickname, res.lastActivity);
                 let saved = false;
                 if (res && res.avatar) {
@@ -3623,6 +3733,8 @@
         const photoNote = (!pic && p.photoReason)
             ? `<div class="m" style="color:#b86">No photo: ${esc(p.photoReason)}</div>` : '';
         const meta = [p.age||'', p.gender||'', p.role||''].filter(Boolean).join(' / ');
+        const messagedNote = p.messaged
+            ? `<div class="m" style="color:#6c6">Messaged ${new Date(p.messaged).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>` : '';
         let activityLine = '';
         if (p.activityChecked) {
             if (p.lastActivity) {
@@ -3641,9 +3753,41 @@
             }
         }
         d.appendChild(avLink);
-        const infoHtml = `<div class="i"><a href="${esc(p.url)}" target="_blank">${esc(p.nickname)}</a>${meta?`<div class="m">${esc(meta)}</div>`:''}${p.location?`<div class="m">${esc(p.location)}</div>`:''}${activityLine}${photoNote}</div><div class="act"><a href="${esc(p.url)}" target="_blank">Profile</a><a href="https://fetlife.com/conversations/new?with=${esc(p.nickname)}" target="_blank">Message</a></div>`;
+        const infoHtml = `<div class="i"><a href="${esc(p.url)}" target="_blank">${esc(p.nickname)}</a>${meta?`<div class="m">${esc(meta)}</div>`:''}${p.location?`<div class="m">${esc(p.location)}</div>`:''}${activityLine}${messagedNote}${photoNote}</div><div class="act"><a href="${esc(p.url)}" target="_blank">Profile</a><a href="https://fetlife.com/conversations/new?with=${esc(p.nickname)}" target="_blank">Message</a>` +
+            `<a href="#" data-mark="starred" style="color:${p.starred ? '#eb4' : '#89a'}">${p.starred ? '\u2605 Starred' : '\u2606 Star'}</a>` +
+            `<a href="#" data-mark="messaged" style="color:${p.messaged ? '#6c6' : '#89a'}">${p.messaged ? '\u2713 Messaged' : 'Mark messaged'}</a>` +
+            `<a href="#" data-mark="skipped" style="color:#89a">${p.skipped ? 'Unskip' : 'Skip'}</a></div>`;
         d.insertAdjacentHTML('beforeend', infoHtml);
+        if (p.starred) d.style.borderLeft = '3px solid #eb4';
+        // What has been done about this person. Nothing else in the tool
+        // remembers that someone was already written to, or ruled out.
+        d.querySelectorAll('a[data-mark]').forEach(a => a.addEventListener('click', e => {
+            e.preventDefault();
+            toggleMark(p.nickname, a.getAttribute('data-mark'), activityDays);
+        }));
         return d;
+    }
+
+    // Flip one mark on one person and redraw their card wherever it is shown,
+    // in place, so marking somebody half way down a list does not throw the
+    // list back to the top. A card leaves the list only when its new state no
+    // longer belongs there: skipped in an ordinary list, or unskipped in the
+    // list of skipped people.
+    async function toggleMark(nickname, mark, activityDays) {
+        const rec = await dbGetResult(nickname);
+        if (!rec) return;
+        if (mark === 'messaged') rec.messaged = rec.messaged ? null : new Date().toISOString();
+        else if (mark === 'starred' || mark === 'skipped') rec[mark] = !rec[mark];
+        else return;
+        await dbPutResults([rec]);
+        const pic = await dbGetAvatar(nickname);
+        for (const el of [...document.querySelectorAll('#asl .asl-r[data-nick]')]) {
+            if (el.dataset.nick !== nickname) continue;
+            const prefix = el.closest('#asl-active-res') ? 'asl-af-' : 'asl-f-';
+            const showingSkipped = ((document.getElementById(prefix + 'mark') || {}).value) === 'skipped';
+            if (!!rec.skipped !== showingSkipped) el.remove();
+            else el.replaceWith(buildProfileCard(rec, activityDays, pic));
+        }
     }
 
     async function renderProfileList(containerId, profiles, sortMode, activityDays, showBatchDividers) {
@@ -3695,55 +3839,25 @@
         const total = results.length;
         const checkedCount = results.filter(p => p.activityChecked).length;
         const uncheckedCount = total - checkedCount;
+        const active = activeOf(results);
 
-        // Active = checked, has a lastActivity within the threshold
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - activityDays);
-        const active = results.filter(p => p.activityChecked && p.lastActivity && new Date(p.lastActivity) >= cutoff);
+        // What each tab shows. The Check Activity, export and clean-up buttons
+        // still act on the whole library; only the re-check buttons act on a
+        // narrowed list, and they say so in their own labels.
+        const rv = viewOf('results', results);
+        const av = viewOf('active', active);
+        const shownResults = rv.list;
+        const shownActive = av.list;
 
-        // Counters
-        // The Search dropdown and the Find box narrow each list, and dead-end
-        // profiles are kept out of it. None of that touches the buttons below,
-        // which still act on the whole set — a narrowed view must never make a
-        // bulk action hit the wrong profiles.
-        const findVal = id => ((document.getElementById(id) || {}).value || '').trim().toLowerCase();
-        const byName = (list, q) => q ? list.filter(p => (p.nickname || '').toLowerCase().includes(q)) : list;
-        const byBatch = (list, sel) => sel === 'all' ? list : list.filter(p => String(p.batch || 0) === sel);
-        const rq = findVal('asl-find');
-        const aq = findVal('asl-active-find');
-
-        const showDeadR = !!(document.getElementById('asl-show-hidden') || {}).checked;
-        const showDeadA = !!(document.getElementById('asl-active-show-hidden') || {}).checked;
-        const deadResults = results.filter(isDeadEnd).length;
-        const deadActive = active.filter(isDeadEnd).length;
-        const resultsPool = showDeadR ? results : results.filter(p => !isDeadEnd(p));
-        const activePool = showDeadA ? active : active.filter(p => !isDeadEnd(p));
-
-        // Each dropdown counts its own list, so the number beside a search is
-        // what selecting it will actually show.
-        const rBatch = syncBatchOptions('asl-batch', batchSummaries(resultsPool));
-        const aBatch = syncBatchOptions('asl-active-batch', batchSummaries(activePool));
-
-        const shownResults = byName(byBatch(resultsPool, rBatch), rq);
-        const shownActive = byName(byBatch(activePool, aBatch), aq);
-
-        const filterBits = (sel, q, hidden) => {
-            const bits = [];
-            if (sel !== 'all') bits.push(sel === '0' ? 'earlier results' : 'Search ' + sel);
-            if (q) bits.push('matching "' + q + '"');
-            if (hidden) bits.push(hidden + ' deleted/private hidden');
-            return bits;
-        };
-        const rBits = filterBits(rBatch, rq, showDeadR ? 0 : deadResults);
-        const aBits = filterBits(aBatch, aq, showDeadA ? 0 : deadActive);
-
+        const rAll = rv.bits.concat(rv.hiddenBits);
+        const aAll = av.bits.concat(av.hiddenBits);
         const rcount = document.getElementById('asl-rcount');
         if (rcount) rcount.textContent = total === 0 ? 'No results yet.'
-            : (rBits.length ? 'Showing ' + shownResults.length + ' of ' + total + ' · ' + rBits.join(' · ')
-                  : total + ' total · ' + checkedCount + ' checked · ' + uncheckedCount + ' unchecked');
+            : (rAll.length ? 'Showing ' + shownResults.length + ' of ' + total + ' \u00b7 ' + rAll.join(' \u00b7 ')
+                  : total + ' total \u00b7 ' + checkedCount + ' checked \u00b7 ' + uncheckedCount + ' unchecked');
         const acount = document.getElementById('asl-active-count');
-        if (acount) acount.textContent = aBits.length
-            ? 'Showing ' + shownActive.length + ' of ' + active.length + ' active · ' + aBits.join(' · ')
+        if (acount) acount.textContent = aAll.length
+            ? 'Showing ' + shownActive.length + ' of ' + active.length + ' active \u00b7 ' + aAll.join(' \u00b7 ')
             : active.length + ' active profiles';
 
         // The "show deleted & private" checkboxes only appear when there is
@@ -3754,7 +3868,8 @@
             if (wrap) wrap.style.display = n ? 'block' : 'none';
             if (nEl) nEl.textContent = String(n);
         };
-        setDeadToggle('asl-hidden-wrap', 'asl-hidden-n', deadResults);
+        setDeadToggle('asl-hidden-wrap', 'asl-hidden-n', rv.dead);
+        setDeadToggle('asl-active-hidden-wrap', 'asl-active-hidden-n', av.dead);
 
         // Which nicknames have a photo. Keys only, so this stays cheap.
         const picKeys = await dbGetAvatarKeys();
@@ -3790,7 +3905,6 @@
                 health.textContent = parts.join('  \u00b7  ');
             }
         }
-        setDeadToggle('asl-active-hidden-wrap', 'asl-active-hidden-n', deadActive);
         const rtab = document.getElementById('asl-rtab-count');
         if (rtab) rtab.textContent = total ? ('(' + total + ')') : '';
         const atab = document.getElementById('asl-atab-count');
@@ -3813,29 +3927,31 @@
         if (csvBtn) csvBtn.style.display = total ? 'block' : 'none';
         const clearBtn = document.getElementById('asl-clear');
         if (clearBtn) clearBtn.style.display = total ? 'block' : 'none';
-        // Always the whole set, whatever the list is narrowed to, and it says
-        // the number out loud so there is nothing to infer.
-        // Scoped to the dropdown on purpose, and it says so in its own label.
-        const batchList = rBatch === 'all' ? [] :
-            results.filter(p => String(p.batch || 0) === rBatch && !isDeadEnd(p));
-        const rbBtn = document.getElementById('asl-recheck-batch');
-        const rbWrap = document.getElementById('asl-recheck-batch-skip-wrap');
-        if (rbBtn) {
-            const skipOn = !!(document.getElementById('asl-recheck-batch-skip') || {}).checked;
-            const freshAfter = freshCheckCutoff();
-            const todo = skipOn
-                ? batchList.filter(p => needsRecheck(p, picKeys, freshAfter)).length
-                : batchList.length;
-            const who = rBatch === '0' ? 'earlier results' : 'Search ' + rBatch;
-            rbBtn.style.display = batchList.length ? 'block' : 'none';
-            // When the skip box hides some of them, say so on the button. The
-            // count on a button is a promise about what clicking it will do.
-            rbBtn.textContent = todo === batchList.length
-                ? 'Re-check ' + who + ' (' + todo + ' profile' + (todo === 1 ? '' : 's') + ')'
-                : 'Re-check ' + who + ' (' + todo + ' of ' + batchList.length + ' profiles)';
-        }
-        if (rbWrap) rbWrap.style.display = batchList.length ? 'block' : 'none';
 
+        // The re-check buttons. Each acts on exactly the list its tab shows,
+        // and the count on it is the count it will do: the skip box is
+        // applied here by the same test the run applies.
+        const freshAfter = freshCheckCutoff();
+        const setRecheck = (view, btnId, wrapId, skipId, show) => {
+            const btn = document.getElementById(btnId);
+            const wrap = document.getElementById(wrapId);
+            const set = view.list.filter(p => !isDeadEnd(p));
+            const visible = show && set.length > 0;
+            if (wrap) wrap.style.display = visible ? 'block' : 'none';
+            if (!btn) return;
+            btn.style.display = visible ? 'block' : 'none';
+            const skipOn = !!(document.getElementById(skipId) || {}).checked;
+            const todo = skipOn ? set.filter(p => needsRecheck(p, picKeys, freshAfter)).length : set.length;
+            btn.textContent = todo === set.length
+                ? 'Re-check ' + view.scope + ' (' + todo + ' profile' + (todo === 1 ? '' : 's') + ')'
+                : 'Re-check ' + view.scope + ' (' + todo + ' of ' + set.length + ' profiles)';
+        };
+        // On Results an un-narrowed list is the whole library, which is what
+        // Check Activity is for. On Active, refreshing everyone is ordinary.
+        setRecheck(rv, 'asl-recheck-batch', 'asl-recheck-batch-skip-wrap', 'asl-recheck-batch-skip', rv.narrowed);
+        setRecheck(av, 'asl-active-recheck', 'asl-active-recheck-skip-wrap', 'asl-active-recheck-skip', true);
+
+        // Always the whole set, and it says the number out loud.
         const goneCount = results.filter(p => p.gone).length;
         const goneBtn = document.getElementById('asl-remove-gone');
         if (goneBtn) {
@@ -3847,14 +3963,142 @@
         const resultsSort = (document.getElementById('asl-sort') || {}).value || 'newest';
         const activeSort = (document.getElementById('asl-active-sort') || {}).value || 'checked';
         // Dividers only earn their place when more than one search is in view.
-        await renderProfileList('asl-res', shownResults, resultsSort, activityDays, rBatch === 'all');
-        await renderProfileList('asl-active-res', shownActive, activeSort, activityDays, aBatch === 'all');
+        await renderProfileList('asl-res', shownResults, resultsSort, activityDays, rv.batch === 'all');
+        await renderProfileList('asl-active-res', shownActive, activeSort, activityDays, av.batch === 'all');
 
         const liveCards = new Map();
         for (const el of document.querySelectorAll('#asl .asl-r[data-nick]')) {
             if (!liveCards.has(el.dataset.nick)) liveCards.set(el.dataset.nick, el);
         }
         prunePhotoQueue(liveCards);
+    }
+
+    // =====================
+    // BACKUP AND RESTORE
+    // =====================
+    // The library lives in this browser's IndexedDB and nowhere else: a new
+    // computer started from nothing and 29,013 profiles were gone (2026-12).
+    // A backup is one text file, a line per thing, so it can be written and
+    // read back in pieces however big the library is - photos for thirty
+    // thousand people do not fit comfortably in one string.
+    //   {"asl_backup":1,...}            the first line
+    //   {"t":"r","d":{...record}}       a profile
+    //   {"t":"s","d":[nick,...]}        names already seen
+    //   {"t":"a","n":nick,"a":dataURI}  a photo
+    //   {"t":"p","d":[...places]}       the place list
+    function backupStatus(text) {
+        const el = document.getElementById('asl-backup-status');
+        if (el) el.textContent = text;
+    }
+
+    async function backupLibrary() {
+        const withPics = !!(document.getElementById('asl-backup-pics') || {}).checked;
+        backupStatus('Gathering the library...');
+        const results = await dbGetAllResults();
+        const seen = [...await dbGetSeenNicknames()];
+        const parts = [];
+        const line = o => parts.push(JSON.stringify(o) + '\n');
+        line({ asl_backup: 1, made: new Date().toISOString(), profiles: results.length,
+               seen: seen.length, photos: withPics });
+        for (const r of results) {
+            const copy = Object.assign({}, r);
+            delete copy.avatar;
+            line({ t: 'r', d: copy });
+        }
+        for (let i = 0; i < seen.length; i += 500) line({ t: 's', d: seen.slice(i, i + 500) });
+        let photos = 0;
+        if (withPics) {
+            const keys = [...await dbGetAvatarKeys()];
+            for (let i = 0; i < keys.length; i += 200) {
+                const pics = await dbGetAvatars(keys.slice(i, i + 200));
+                for (const [n, a] of pics) { line({ t: 'a', n, a }); photos++; }
+                backupStatus('Gathering photos: ' + Math.min(i + 200, keys.length) + ' of ' + keys.length + '...');
+            }
+        }
+        line({ t: 'p', d: getPlaces() });
+        const blob = new Blob(parts, { type: 'application/octet-stream' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'fetlife-asl-backup-' + new Date().toISOString().slice(0, 10) + '.aslbackup';
+        document.body.appendChild(a); a.click(); a.remove();
+        backupStatus('Backup saved to your Downloads folder: ' + results.length + ' profiles, ' +
+            seen.length + ' seen names' + (withPics ? ', ' + photos + ' photos' : ', no photos') +
+            ' (' + (blob.size / 1048576).toFixed(1) + ' MB). Keep the file somewhere safe.');
+    }
+
+    async function restoreLibrary() {
+        const input = document.getElementById('asl-restore-file');
+        const file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        if (!confirm('Restore from "' + file.name + '"?\n\nEverything in the backup that this browser ' +
+                     'does not already have is added. Nothing already here is changed or removed.')) return;
+        try {
+            const have = await dbGetNicknames();
+            const havePics = await dbGetAvatarKeys();
+            const placeList = getPlaces();
+            let header = null, addedR = 0, addedP = 0, seenN = 0, skippedR = 0, bad = 0, placesAdded = 0;
+            let rBuf = [], aBuf = [];
+            const flush = async () => {
+                if (rBuf.length) { await dbPutResults(rBuf); rBuf = []; }
+                if (aBuf.length) { await dbPutAvatars(aBuf); aBuf = []; }
+            };
+            const take = async text => {
+                if (!text.trim()) return;
+                let o;
+                try { o = JSON.parse(text); } catch (e) { bad++; return; }
+                if (o.asl_backup) { header = o; return; }
+                if (o.t === 'r' && o.d && o.d.nickname) {
+                    if (have.has(o.d.nickname)) { skippedR++; return; }
+                    have.add(o.d.nickname);
+                    delete o.d.avatar;
+                    rBuf.push(o.d); addedR++;
+                } else if (o.t === 's' && Array.isArray(o.d)) {
+                    await dbAddSeenNicknames(o.d); seenN += o.d.length;
+                } else if (o.t === 'a' && o.n && o.a) {
+                    // A photo is only put back for somebody who has none.
+                    if (havePics.has(o.n) || !have.has(o.n)) return;
+                    havePics.add(o.n);
+                    aBuf.push({ nickname: o.n, avatar: o.a }); addedP++;
+                } else if (o.t === 'p' && Array.isArray(o.d)) {
+                    const urls = new Set(placeList.map(p => p.url));
+                    for (const p of o.d) if (p && p.url && !urls.has(p.url)) { placeList.push(p); urls.add(p.url); placesAdded++; }
+                }
+                if (rBuf.length >= 300 || aBuf.length >= 100) {
+                    await flush();
+                    backupStatus('Restoring: ' + addedR + ' profiles and ' + addedP + ' photos so far...');
+                }
+            };
+            // Read the file a piece at a time and act on each whole line.
+            const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+            let tail = '';
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                const lines = (tail + value).split('\n');
+                tail = lines.pop();
+                for (const l of lines) await take(l);
+            }
+            await take(tail);
+            await flush();
+            if (!header) {
+                backupStatus('That file is not a backup made by this script. Nothing was changed.');
+                alert('That file is not a backup made by this script. Nothing was changed.');
+                return;
+            }
+            if (placesAdded) writeJson(PLACES_KEY, placeList);
+            const msg = 'Restored ' + addedR + ' profiles and ' + addedP + ' photos, and ' + seenN +
+                ' seen names. ' + skippedR + ' profiles were already here and were left as they are.' +
+                (bad ? ' ' + bad + ' damaged lines were ignored.' : '');
+            backupStatus(msg);
+            renderPlaces();
+            await loadAndDisplayResults();
+            await updateSeenCount();
+            alert(msg);
+        } catch (e) {
+            console.error('[ASL] restore failed:', e);
+            backupStatus('The restore stopped on an error: ' + e.message + '. What was read before it is kept.');
+        }
     }
 
     // =====================
@@ -3911,7 +4155,7 @@
     // CSV EXPORT
     // =====================
     function writeCSV(rows, filenamePrefix) {
-        const hdr = ['Nickname','Age','Gender','Role','Location','Last Active','Profile URL'];
+        const hdr = ['Nickname','Age','Gender','Role','Location','Last Active','Profile URL','Starred','Messaged','Skipped'];
         const dataRows = rows.map(p => {
             let lastActive = '';
             if (p.lastActivity) {
@@ -3919,7 +4163,8 @@
             } else if (p.activityChecked) {
                 lastActive = 'None found';
             }
-            return [p.nickname, p.age||'', p.gender||'', p.role||'', p.location||'', lastActive, p.url];
+            return [p.nickname, p.age||'', p.gender||'', p.role||'', p.location||'', lastActive, p.url,
+                    p.starred ? 'yes' : '', p.messaged ? String(p.messaged).slice(0, 10) : '', p.skipped ? 'yes' : ''];
         });
         const csv = [hdr,...dataRows].map(r => r.map(c => '"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
         const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
