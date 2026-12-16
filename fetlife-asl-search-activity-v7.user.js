@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.15.0
+// @version        9.16.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -886,6 +886,11 @@
         console.log('[ASL] Starting search batch', batch, '— pages', startPage, 'to', endPage);
 
         if (currentPage === startPage) {
+            // The running banner - the load counter and the Stop button - used
+            // to be drawn only when a page reloaded mid-search. A scrolling
+            // search never reloads, so it ran with no counter and no way to
+            // stop it. Draw it at the start.
+            showCrawlBanner(searchState);
             scrapCurrentPageAndContinue();
         } else {
             window.location.href = baseURL + '?page=' + startPage;
@@ -968,21 +973,88 @@
     // a bare div - because the first version only looked at buttons and links
     // and there is no telling from here which FetLife used. Never one inside a
     // profile card ("show more writings"), never one that is not on screen.
+    // Is this the wording of a "give me more of the list" control? Whitespace
+    // is normalised first (a non-breaking space between the words defeated an
+    // exact match) and trailing dots, arrows and counts are allowed.
+    function looksLikeMore(text) {
+        const t = String(text || '').replace(/[\s ​]+/g, ' ').trim().toLowerCase()
+            .replace(/[.…›»>+↓▾]+$/, '').trim();
+        return /^(show|load|see|view) more( [\w-]+){0,3}$/.test(t);
+    }
+
+    // The last profile a person can actually see. A hidden card further down
+    // the markup is not the end of the list, and measuring "below the list"
+    // from one puts the Show more button above it.
+    function lastVisibleCard() {
+        const cards = memberCards();
+        for (let i = cards.length - 1; i >= 0; i--) {
+            if (cards[i].getClientRects().length) return cards[i];
+        }
+        return null;
+    }
+
     function showMoreButton() {
-        const wanted = ['show more', 'load more', 'show more results', 'see more'];
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const last = lastVisibleCard();
+        const usable = el => el && !el.closest('[data-member-card]') && !el.closest('#asl') &&
+                             el.getClientRects().length > 0;
         let found = null;
+
+        // 1. A text node that reads "Show more", whatever element carries it.
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         for (let n = walker.nextNode(); n; n = walker.nextNode()) {
             const v = n.nodeValue;
-            if (!v || v.length > 40) continue;
-            if (!wanted.includes(v.trim().toLowerCase())) continue;
-            let el = n.parentElement;
-            if (!el || el.closest('[data-member-card]') || el.closest('#asl')) continue;
-            if (!el.getClientRects().length) continue;          // not on screen
-            const clickable = el.closest('button, a, [role="button"]');
-            found = clickable || el;                              // keep the last: the bottom one
+            if (!v || v.length > 60 || !looksLikeMore(v)) continue;
+            const el = n.parentElement;
+            if (!usable(el)) continue;
+            found = el.closest('button, a, [role="button"]') || el;   // keep the last: the bottom one
+        }
+        if (found) return found;
+
+        // 2. A control BELOW the last profile whose whole label reads that way:
+        //    words split across elements, an input's value, or an aria-label.
+        if (!last) return null;
+        for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
+            if (!usable(el)) continue;
+            if (!(last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+            const label = el.value || el.getAttribute('aria-label') || el.textContent || '';
+            if (label.length <= 60 && looksLikeMore(label)) found = el;
         }
         return found;
+    }
+
+    // What is actually on the page below the last profile, in words: the text
+    // there and the controls there. When a crawl stops short this is the only
+    // way to learn, from a screenshot, whether FetLife put up a button with
+    // different wording, an error, a spinner, or nothing at all.
+    function describeTail() {
+        const last = lastVisibleCard();
+        if (!last) return 'no profiles on the page';
+        const ours = el => el.closest('#asl, #asl-btn, #asl-crawl-banner');
+        // Visible words after the last profile, skipping scripts and this
+        // script's own panel.
+        let text = '';
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n && text.length < 140; n = walker.nextNode()) {
+            const el = n.parentElement;
+            if (!el || !n.nodeValue.trim()) continue;
+            if (!(last.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+            if (last.contains(n) || ours(el) || el.closest('script, style, noscript, [data-member-card]')) continue;
+            if (!el.getClientRects().length) continue;
+            text += n.nodeValue.replace(/[\s ]+/g, ' ').trim() + ' ';
+        }
+        text = text.trim().slice(0, 140);
+        const controls = [];
+        for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"]')) {
+            if (el.closest('[data-member-card]') || ours(el)) continue;
+            if (!(last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+            if (!el.getClientRects().length) continue;
+            const label = (el.value || el.getAttribute('aria-label') || el.textContent || '')
+                .replace(/[\s ]+/g, ' ').trim().slice(0, 24);
+            controls.push(el.tagName.toLowerCase() + ' "' + label + '"');
+            if (controls.length >= 6) break;
+        }
+        return 'below the last profile the page reads "' + (text || 'nothing') + '"; controls there: ' +
+               (controls.length ? controls.join(', ') : 'none');
     }
 
     // Everything that might be the thing that scrolls: the page itself, and
@@ -990,8 +1062,8 @@
     // nothing at all on a layout whose list scrolls in its own container.
     function scrollTargets() {
         const out = [document.scrollingElement || document.documentElement];
-        const cards = memberCards();
-        let el = cards.length ? cards[cards.length - 1].parentElement : null;
+        const lastCard = lastVisibleCard();
+        let el = lastCard ? lastCard.parentElement : null;
         while (el && el !== document.body && el !== document.documentElement) {
             const oy = getComputedStyle(el).overflowY;
             if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 20) out.push(el);
@@ -1032,9 +1104,14 @@
             for (const t of targets) jumpTo(t, Math.max(0, t.scrollTop - 600));
             await sleep(150);
             for (const t of targets) jumpTo(t, t.scrollHeight);
-            const cards = memberCards();
-            if (cards.length) {
-                try { cards[cards.length - 1].scrollIntoView({ block: 'start', behavior: 'instant' }); } catch (e) {}
+            try {
+                window.dispatchEvent(new WheelEvent('wheel', { deltaY: 600, bubbles: true }));
+                window.dispatchEvent(new Event('scroll'));
+                document.dispatchEvent(new Event('scroll'));
+            } catch (e) {}
+            const lastCard = lastVisibleCard();
+            if (lastCard) {
+                try { lastCard.scrollIntoView({ block: 'start', behavior: 'instant' }); } catch (e) {}
                 for (const t of targets) jumpTo(t, t.scrollHeight);
             }
             // And when the list wants a button instead, press it - ONCE.
@@ -1056,7 +1133,7 @@
             (targets.length > 1 ? ' (and ' + (targets.length - 1) + ' inner scrolling area)' : '') +
             ', ' + (pressed ? 'a Show more was pressed' : 'no Show more was found') +
             ', ' + memberCards().length + ' profiles on the page, waited ' +
-            Math.round(waitMs / 1000) + 's';
+            Math.round(waitMs / 1000) + 's; ' + describeTail();
         return { added: 0, note };
     }
 
@@ -1081,7 +1158,10 @@
         const taken = new Set();   // nicknames already harvested from this page
         let firstBatch = true;     // the batch the page arrived with
         let misses = 0;            // quiet waits in a row on a list that grows
-        const GROW_TRIES = 3;
+        // Each quiet wait is longer than the last: if FetLife is slowing the
+        // list down on purpose, asking again at the same pace does not help.
+        const GROW_WAITS = [12000, 25000, 45000];
+        const GROW_TRIES = GROW_WAITS.length;
         const known = {
             existing: await dbGetNicknames(),
             seen: await dbGetSeenNicknames(),
@@ -1143,7 +1223,7 @@
             // been seen to page, stop asking, so a paging crawl pays for the
             // question exactly once.
             const grown = (s.paged && !s.grew) ? { added: 0, note: '' }
-                                               : await growPage(12000, taken);
+                                               : await growPage(GROW_WAITS[Math.min(misses, GROW_WAITS.length - 1)], taken);
             if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
@@ -1161,6 +1241,12 @@
             // its own press of Show more, before believing it.
             if (s.grew) {
                 if (++misses < GROW_TRIES) {
+                    // Say so while it waits. Anything that appears counts,
+                    // however it got there - including a button pressed by hand.
+                    const bt = document.getElementById('asl-banner-text');
+                    if (bt) bt.textContent = 'FetLife has not loaded more people yet (try ' + misses +
+                        ' of ' + GROW_TRIES + '). Still waiting - if you can see a "Show more" ' +
+                        'button at the bottom of the list, press it and the search carries on.';
                     await sleep(s.params.delay);
                     continue;
                 }

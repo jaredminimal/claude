@@ -84,8 +84,8 @@ async function crawl(mode, loads) {
     document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
   });
   await page.evaluate(() => document.getElementById('asl-go').click());
-  const until = Date.now() + 150000;
-  let state = null;
+  const until = Date.now() + 240000;
+  let state = null, sawRunningBanner = false;
   while (Date.now() < until) {
     state = await page.evaluate(() => {
       const s = (() => { try { return JSON.parse(localStorage.getItem('asl_search_state')||'{}'); } catch(e){ return {}; } })();
@@ -94,6 +94,8 @@ async function crawl(mode, loads) {
                status: (document.getElementById('asl-status')||{}).textContent || '' };
     }).catch(() => null);
     if (state && !state.active) break;
+    if (state && state.active && await page.evaluate(() =>
+          !!document.getElementById('asl-banner-stop')).catch(() => false)) sawRunningBanner = true;
     await page.waitForTimeout(800);
   }
   const stored = await page.evaluate(async () => {
@@ -104,7 +106,7 @@ async function crawl(mode, loads) {
   const clicks = await page.evaluate(() => window.__clicks || 0).catch(() => 0);
   await page.close();
   await ctx.close();
-  return { ...state, served: served.slice(), stored, clicks };
+  return { ...state, served: served.slice(), stored, clicks, sawRunningBanner };
 }
 
 console.log('\nPAGINATION');
@@ -188,6 +190,11 @@ ok('without navigating', boxed.served.length === 1,
 ok('a search that ran out of list says so, and what it tried',
    /stopped loading more people after 3 tries \(the page was scrolled to/.test(infinite.banner),
    infinite.banner.slice(0, 200));
+ok('and describes what is at the bottom of the page, for a screenshot to carry',
+   /below the last profile the page reads "loading more/.test(infinite.banner) &&
+   /controls there: none/.test(infinite.banner), infinite.banner.slice(-200));
+ok('a scrolling search shows its counter and a Stop button while it runs',
+   infinite.sawRunningBanner === true, 'running banner seen: ' + infinite.sawRunningBanner);
 const capped = await crawl('infinite', 2);
 ok('a search that hit its load limit stops there', capped.stored === 2 * M.SCROLL_BATCH,
    capped.stored + ' stored');

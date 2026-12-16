@@ -156,7 +156,7 @@ export function infiniteKinkstersPage(mode = 'scroll') {
     <div style="height:1200px"></div>
     <div id="sentinel" style="height:40px">${mode === 'button' ? '' : 'loading more...'}</div>
     ${mode === 'button' ? '<div id="showmore" style="border:1px solid #444;padding:10px;text-align:center"><span>Show more</span></div>' : ''}
-    ${mode === 'mixed' ? '<button id="showmore" style="display:none">Show more</button>' : ''}
+    ${mode === 'mixed' ? '<button id="showmore" style="display:none"><span>Show</span>&nbsp;<span>more</span> <span>&#8250;</span></button>' : ''}
     <div data-member-card="decoy-card-control" style="display:none">
       <button>Show more</button>
     </div>

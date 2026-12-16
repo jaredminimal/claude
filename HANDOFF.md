@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.15.0**, working tree clean and pushed.
+script version **9.16.0**, working tree clean and pushed.
 
 ---
 
@@ -526,6 +526,32 @@ the list. v9.15.0 removes the ambiguity rather than guessing:
 - The check starting by itself after a search is BY DESIGN
   (`onPhase1Complete`, when the activity filter is not "Any"). Jared asked.
 - Active tab defaults to "Recently checked" (his request).
+
+### 7.14 The live list stalls at ~280 people - cause still unknown
+
+**(2026-12-16.)** v9.15 on the live page ended with: "FetLife stopped loading
+more people after 3 tries (the page was scrolled to 14441 of 14440, no Show
+more was found, 280 profiles on the page, waited 12s)". So after 14 automatic
+loads the list stopped growing, the script was at the true bottom, and its
+finder saw no "Show more". Jared says more was available. Two candidates, not
+yet told apart: a control the finder did not recognise, or FetLife pausing the
+list (rate limit) with nothing on screen. v9.16.0 widens both and makes the
+next failure decide between them:
+
+- `looksLikeMore` normalises whitespace (nbsp) and allows trailing arrows,
+  dots and a few extra words; `showMoreButton` also reads whole-control labels
+  (split words, `value`, `aria-label`) for controls BELOW the last profile.
+- `lastVisibleCard()`: "the end of the list" is the last profile a person can
+  see. A hidden card later in the markup had put the button "above" the list.
+- Waits grow: 12s, 25s, 45s (`GROW_WAITS`). While waiting the banner says so,
+  and a "Show more" pressed BY HAND carries the search on.
+- `describeTail()` is appended to the finish reason: the visible text and the
+  controls below the last profile. **That line from a live run is the next
+  piece of evidence. Read it before changing anything else.**
+- A wheel event and scroll events are dispatched with each nudge.
+- A new search now draws its running banner (load counter, Stop Search) at the
+  start. It was only ever drawn after a page reload, so scrolling searches ran
+  with no counter and no Stop.
 
 ### 7.6 The strategic question, answered 2026-09-20
 
