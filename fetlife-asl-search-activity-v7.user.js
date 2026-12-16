@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.10.0
+// @version        9.11.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -927,6 +927,19 @@
                 return;
             }
 
+            // A gate names what is blocking it. Walking the same page 500
+            // times is not a crawl, and finding nobody new is not the reason
+            // to say so - serving the same people twice is.
+            const fp = pageFingerprint(profiles);
+            if (s.lastFingerprint && s.lastFingerprint === fp) {
+                haltCrawl(s,
+                    'Stopped on page ' + pageNum + ': FetLife served the same ' +
+                    profiles.length + ' people again, so its page links are not ' +
+                    'advancing. The address was ' + window.location.href);
+                return;
+            }
+            s.lastFingerprint = fp;
+
             const existing = await dbGetNicknames();
             const seen = await dbGetSeenNicknames();
             const params = s.params;
@@ -973,7 +986,7 @@
                 return;
             }
 
-            const nextURL = s.baseURL + '?page=' + (pageNum + 1);
+            const nextURL = nextPageHref(pageNum + 1) || (s.baseURL + '?page=' + (pageNum + 1));
             console.log('[ASL] Next page in', s.params.delay/1000, 'seconds:', nextURL);
             window._aslNavTimer = setTimeout(() => {
                 window.location.href = nextURL;
@@ -997,6 +1010,32 @@
             setStatus('Done! ' + totalCount + ' matches from ' + s.scanned + ' profiles scanned.');
             await loadAndDisplayResults();
         }
+    }
+
+    // The crawl used to BUILD the next address as baseURL + '?page=N' and
+    // trust it. If FetLife stops honouring that parameter - a different name,
+    // a cursor, infinite scroll - it serves page one again and the crawl walks
+    // 500 identical pages finding nobody, with nothing on screen saying so.
+    // The site's own next link is the answer when it has one; the built
+    // address stays as the fallback.
+    function nextPageHref(nextPage) {
+        const abs = h => { try { return new URL(h, location.origin).href; } catch(e) { return null; } };
+        const rel = document.querySelector('a[rel="next"]');
+        if (rel && rel.getAttribute('href')) return abs(rel.getAttribute('href'));
+        for (const a of document.querySelectorAll('a[href*="page="]')) {
+            const h = a.getAttribute('href') || '';
+            const m = h.match(/[?&]page=(\d+)/);
+            if (m && parseInt(m[1]) === nextPage) return abs(h);
+        }
+        return null;
+    }
+
+    // What this page showed, cheaply. Two pages in a row with the same count
+    // and the same people at both ends is pagination standing still.
+    function pageFingerprint(profiles) {
+        if (!profiles.length) return '0';
+        return profiles.length + ':' + profiles[0].nickname + ':' +
+               profiles[profiles.length - 1].nickname;
     }
 
     function getCurrentPageNumber() {
@@ -1032,6 +1071,11 @@
     async function showCrawlBanner(s) {
         removeCrawlBanner();
         const count = await dbGetCount();
+        // That await can outlive the crawl: a page that halts the moment it is
+        // scraped finishes before this resolves, and drawing now would paint
+        // the running banner back over the explanation.
+        const live = getSavedState();
+        if (!live || !live.active) return;
         const banner = document.createElement('div');
         banner.className = 'asl-crawl-banner';
         banner.id = 'asl-crawl-banner';
@@ -1046,8 +1090,38 @@
     function updateCrawlBanner(s, totalMatches, pageNum) {
         const el = document.getElementById('asl-banner-text');
         if (el) {
-            el.textContent = `ASL Search ${s.batch || ''} — Page ${pageNum} of ${s.startPage || '?'}-${s.endPage || '?'} — ${totalMatches} matches / ${s.scanned} scanned — Next page in ${s.params.delay/1000}s...`;
+            const where = (window.location.href.match(/[?&]page=\d+/) || ['no page= in the address'])[0];
+            el.textContent = `ASL Search ${s.batch || ''} — Page ${pageNum} of ${s.startPage || '?'}-${s.endPage || '?'} (${where}) — ${totalMatches} matches / ${s.scanned} scanned — Next page in ${s.params.delay/1000}s...`;
         }
+    }
+
+    // A stop the user did not ask for has to leave something behind that says
+    // why, and it must not look like the search finished.
+    function haltCrawl(s, message) {
+        if (window._aslNavTimer) { clearTimeout(window._aslNavTimer); window._aslNavTimer = null; }
+        s.active = false;
+        saveState(s);
+        const prog = getProgress();
+        prog.lastPageCrawled = getCurrentPageNumber();
+        saveProgress(prog);
+        console.warn('[ASL]', message);
+        let el = document.getElementById('asl-crawl-banner');
+        if (!el) {
+            el = document.createElement('div');
+            el.className = 'asl-crawl-banner';
+            el.id = 'asl-crawl-banner';
+            document.body.prepend(el);
+        }
+        el.style.background = '#8a2';
+        el.innerHTML = '';
+        const span = document.createElement('span');
+        span.textContent = message;
+        const btn = document.createElement('button');
+        btn.textContent = 'Close';
+        btn.addEventListener('click', removeCrawlBanner);
+        el.appendChild(span); el.appendChild(btn);
+        setStatus(message);
+        loadAndDisplayResults();
     }
 
     function removeCrawlBanner() {

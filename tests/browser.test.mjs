@@ -2,6 +2,17 @@ import { chromium } from 'playwright';
 import fs from 'fs';
 import * as M from './mock-fetlife.mjs';
 
+// Playwright's browser directory is renamed on every container rebuild, so
+// find it rather than hard-coding a version that stops existing.
+function findChromium() {
+  if (process.env.CHROMIUM) return process.env.CHROMIUM;
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/pw-browsers';
+  for (const dir of fs.readdirSync(root).filter(d => d.startsWith('chromium-')).sort().reverse())
+    for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome'])
+      if (fs.existsSync(root + '/' + dir + '/' + sub)) return root + '/' + dir + '/' + sub;
+  throw new Error('no chromium under ' + root);
+}
+
 const SCRIPT = fs.readFileSync(new URL('../fetlife-asl-search-activity-v7.user.js', import.meta.url),'utf8');
 let fails = 0, checks = 0;
 const ok = (label, cond, extra='') => {
@@ -69,7 +80,7 @@ const WRAPPED = SHIMS + `
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
 })();`;
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' });
+const browser = await chromium.launch({ executablePath: findChromium() });
 const context = await browser.newContext();
 await context.addInitScript({ content: WRAPPED });
 

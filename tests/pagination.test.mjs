@@ -1,0 +1,111 @@
+// Reproduces the reported symptom: FetLife ignores ?page= and keeps serving
+// page one. The crawl must notice and stop saying why, not walk 500 copies.
+import { chromium } from 'playwright';
+import fs from 'fs';
+import * as M from './mock-fetlife.mjs';
+const SCRIPT = fs.readFileSync(new URL('../fetlife-asl-search-activity-v7.user.js', import.meta.url),'utf8');
+const SHIMS = `
+window.__req = [];
+window.GM_xmlhttpRequest = function(opts){
+  const h = Object.assign({}, opts.headers||{});
+  if (h.Referer){ h['x-asl-referer'] = h.Referer; delete h.Referer; }
+  window.__req.push(opts.url);
+  fetch(opts.url, { method: opts.method||'GET', headers: h }).then(async r => {
+    const o = { status: r.status, finalUrl: r.url };
+    if (opts.responseType === 'arraybuffer') o.response = await r.arrayBuffer();
+    else o.responseText = await r.text();
+    opts.onload && opts.onload(o);
+  }).catch(e => opts.onerror && opts.onerror(e));
+};
+window.unsafeWindow = window;`;
+const WRAPPED = SHIMS + `
+(function(){ function go(){ ${SCRIPT} }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+})();`;
+
+let MODE = 'broken';
+let served = [];
+let fails = 0, checks = 0;
+const ok = (label, cond, extra='') => {
+  checks++; if (!cond) fails++;
+  console.log((cond ? '  PASS  ' : '  FAIL  ') + label + (extra && !cond ? '   [' + extra + ']' : ''));
+};
+function findChromium() {
+  if (process.env.CHROMIUM) return process.env.CHROMIUM;
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/pw-browsers';
+  for (const dir of fs.readdirSync(root).filter(d => d.startsWith('chromium-')).sort().reverse())
+    for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome'])
+      if (fs.existsSync(root + '/' + dir + '/' + sub)) return root + '/' + dir + '/' + sub;
+  throw new Error('no chromium under ' + root);
+}
+const browser = await chromium.launch({ executablePath: findChromium() });
+const ctx = await browser.newContext();
+await ctx.route('**://*fetlife.com/**', async route => {
+  const u = new URL(route.request().url());
+  const cors = { 'Access-Control-Allow-Origin': '*' };
+  if (u.hostname.endsWith('cdn.fetlife.com'))
+    return route.fulfill({ status:200, contentType:'image/jpeg', body:M.jpegFor('x'), headers:cors });
+  if (u.pathname.includes('/kinksters')) {
+    const asked = parseInt(u.searchParams.get('page') || '1', 10);
+    served.push(asked);
+    // The defect: every request answers with page one.
+    const give = MODE === 'broken' ? 1 : asked;
+    return route.fulfill({ status:200, contentType:'text/html', body:M.kinkstersPage(give) });
+  }
+  return route.fulfill({ status:200, contentType:'text/html', body:'<html><body>ok</body></html>' });
+});
+await ctx.addInitScript({ content: WRAPPED });
+async function crawl(mode) {
+  MODE = mode; served = [];
+  const page = await ctx.newPage();
+  await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  // Click through the DOM: in the scrolled panel the speed slider overlaps the
+  // button, and the gesture is not what this test is about.
+  await page.evaluate(() => document.getElementById('asl-btn').click());
+  await page.evaluate(() => {
+    localStorage.removeItem('asl_search_state');
+    document.getElementById('asl-spd').value = '1';
+    document.getElementById('asl-mp').value = '500';
+    document.getElementById('asl-activity').value = '0';
+    document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
+  });
+  await page.evaluate(() => document.getElementById('asl-go').click());
+  const until = Date.now() + 60000;
+  let state = null;
+  while (Date.now() < until) {
+    state = await page.evaluate(() => {
+      const s = (() => { try { return JSON.parse(localStorage.getItem('asl_search_state')||'{}'); } catch(e){ return {}; } })();
+      const b = document.getElementById('asl-crawl-banner');
+      return { active: !!s.active, banner: b ? b.textContent : '',
+               status: (document.getElementById('asl-status')||{}).textContent || '' };
+    }).catch(() => null);
+    if (state && !state.active) break;
+    await page.waitForTimeout(800);
+  }
+  await page.close();
+  return { ...state, served: served.slice() };
+}
+
+console.log('\nPAGINATION');
+// The reported symptom: FetLife ignores ?page= and serves page one forever.
+const broken = await crawl('broken');
+ok('a site that keeps serving page one is noticed, not walked 500 times',
+   broken.served.length <= 3, 'requested ' + JSON.stringify(broken.served));
+ok('the crawl stops', !broken.active);
+ok('and the banner says why, naming the address',
+   /served the same \d+ people again/.test(broken.banner) &&
+   broken.banner.includes('fetlife.com'), broken.banner.slice(0, 160));
+ok('the message is on the Search tab too', /served the same/.test(broken.status));
+
+// And the guard must not fire on a site that paginates properly.
+const working = await crawl('working');
+ok('a healthy site is crawled right through', working.served.length >= 4,
+   JSON.stringify(working.served));
+ok('and finishes normally, with no halt banner',
+   !working.active && !/served the same/.test(working.banner) &&
+   /Done!/.test(working.status), working.status.slice(0, 120));
+
+await browser.close();
+console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));
+process.exitCode = fails ? 1 : 0;

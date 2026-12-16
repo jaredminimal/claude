@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.10.0**, working tree clean and pushed.
+script version **9.11.0**, working tree clean and pushed.
 
 ---
 
@@ -372,6 +372,37 @@ reporting only actives and inactives.
    the field table, and no migration is needed because the comparator reads
    both. `tests/filters.test.mjs` mixes the two shapes deliberately and fails
    on the old comparator.
+
+### 7.9 The crawl trusted a page number it invented (2026-12-16)
+
+The user reported the crawl "stuck on page 1". The crawl BUILT its next
+address as `baseURL + '?page=' + N` and trusted it. If FetLife stops honouring
+that parameter - renamed, a cursor, infinite scroll - it serves page one again
+and the crawl walks 500 identical pages, finds nobody new each time (dedup
+hides it), and NOTHING on screen says so. Shaped exactly like the
+"fallback that names a real state" rule.
+
+Two halves, both in `scrapCurrentPageAndContinue`:
+
+1. `nextPageHref(n)` prefers the site's OWN next link (`a[rel="next"]`, then an
+   anchor whose href is `page=n`) and falls back to the built address.
+2. `pageFingerprint(profiles)` is `count:firstNick:lastNick`. The same
+   fingerprint twice in a row halts the crawl through `haltCrawl`, which names
+   the page, the number of people and the address, in the banner AND on the
+   Search tab. The banner it leaves is a different colour and does not read as
+   "finished".
+
+Two races fixed with it: `showCrawlBanner` awaits a count and could repaint the
+running banner over the explanation (it now re-checks the saved state after the
+await), and a halt arriving before that banner exists now makes its own.
+
+`tests/pagination.test.mjs` runs both worlds in a real browser: a mock that
+ignores `?page=` must be noticed within 3 requests and explained, and a mock
+that paginates properly must be crawled right through and finish with "Done!".
+
+**Still unknown**, and it needs the user: WHETHER FetLife ignores `?page=` now,
+or the navigation was not firing at all. The build answers that question on its
+next run instead of guessing - whichever it is, the banner says so.
 
 ### 7.6 The strategic question, answered 2026-09-20
 
