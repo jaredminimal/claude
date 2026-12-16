@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.16.0**, working tree clean and pushed.
+script version **9.17.0**, working tree clean and pushed.
 
 ---
 
@@ -552,6 +552,32 @@ next failure decide between them:
 - A new search now draws its running banner (load counter, Stop Search) at the
   start. It was only ever drawn after a page reload, so scrolling searches ran
   with no counter and no Stop.
+
+### 7.15 Leaving the list mid-search (2026-12-16)
+
+Jared tapped a profile during a scrolling search, came straight back, and the
+search did not continue; **Stop Search did nothing.** Inferred, not seen:
+FetLife moves between pages without loading a new document, and Back restores
+an old copy of the page - including this script's banner and panel as nodes
+with no listeners - while the script itself keeps running. v9.17.0:
+
+- `onSearchPage(s)`: off the list the loop PAUSES ("Search paused"), touches
+  nothing, and never calls the search finished. `growPage` bails the same way.
+- Back on the list, rebuilt from the top: growth is judged by a name the page
+  did not show when the call began (`namesOnPage`), so scrolling back through
+  people already collected still counts as growth. `s.highWater` marks how far
+  the search had got; batches at or below it are a RETRACE - collected, not
+  counted as loads or as scanned.
+- The repeat-fingerprint halt applies only after a page TURN (`s.turning`). A
+  reload used to look like a failed turn and stopped the search.
+- `keepUiAlive()` checks once a second that `#asl`, `#asl-btn` and the banner
+  are the live objects (`uiPanel`, `uiButton`, `bannerEl`) and rebuilds them
+  when they are copies or gone. `buildUI` removes stale copies first.
+- `pageshow` with `persisted` and a search active reloads the page: a bfcache
+  restore resumes with Tampermonkey's channels cut.
+- Photo downloads time out (25s) instead of hanging the crawl.
+- `browser.test.mjs` passed its wait options as `arg`, so every wait there ran
+  on the 30s default. Fixed (`fn, null, { timeout }`).
 
 ### 7.6 The strategic question, answered 2026-09-20
 

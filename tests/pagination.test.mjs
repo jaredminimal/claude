@@ -251,6 +251,104 @@ ok('a list that goes quiet for a while is waited for, not abandoned',
   await ctx.close();
 }
 
+// ---- being interrupted -----------------------------------------------------
+// Start a scrolling search and hand back the page once it is under way.
+async function startedSearch(loads) {
+  MODE = 'infinite'; served = [];
+  const ctx = await freshContext();
+  const page = await ctx.newPage();
+  await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await page.evaluate(n => {
+    document.getElementById('asl').classList.add('open');
+    document.getElementById('asl-spd').value = '1';
+    document.getElementById('asl-mp').value = String(n);
+    document.getElementById('asl-activity').value = '0';
+    document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
+    document.getElementById('asl-go').click();
+  }, loads);
+  await page.waitForFunction(
+    () => (JSON.parse(localStorage.getItem('asl_search_state') || '{}').loads || 0) >= 1, null, { timeout: 30000 });
+  return { ctx, page };
+}
+const searchState = page => page.evaluate(async () => {
+  const s = JSON.parse(localStorage.getItem('asl_search_state') || '{}');
+  const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
+  const rows = await new Promise(r => { const t = db.transaction('results','readonly').objectStore('results').getAll(); t.onsuccess = () => r(t.result); });
+  db.close();
+  const b = document.getElementById('asl-crawl-banner');
+  return { active: !!s.active, loads: s.loads || 0, stored: rows.length, banner: b ? b.textContent : '',
+           status: (document.getElementById('asl-status') || {}).textContent || '',
+           cards: document.querySelectorAll('[data-member-card]').length };
+});
+async function untilDone(page, ms) {
+  const until = Date.now() + ms; let st = null;
+  while (Date.now() < until) {
+    st = await searchState(page).catch(() => null);
+    if (st && !st.active) break;
+    await page.waitForTimeout(1000);
+  }
+  return st;
+}
+
+// A reload mid-search (which is also what coming Back to the list amounts to).
+// The same first people after a reload used to be read as a failed page turn.
+{
+  const { ctx, page } = await startedSearch(10);
+  await page.reload();
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  const st = await untilDone(page, 240000);
+  ok('a search interrupted by a reload picks up again instead of stopping',
+     st.stored === M.PROFILES.length, st.stored + ' of ' + M.PROFILES.length + ' stored');
+  ok('and is not mistaken for a page turn that failed',
+     !/could not get more people/.test(st.banner) && /Done!/.test(st.status), st.banner.slice(0, 140));
+  ok('scrolling back through people already scanned does not use up the load limit',
+     st.loads <= 4, st.loads + ' loads counted for 3 batches');
+  await ctx.close();
+}
+
+// Leaving for another page WITHOUT a reload, the way FetLife moves between
+// pages, then coming back. The search waits; it does not scroll the other
+// page, and it does not call itself finished.
+{
+  const { ctx, page } = await startedSearch(10);
+  await page.evaluate(() => history.pushState({}, '', '/member3'));
+  await page.waitForTimeout(3000);
+  const away1 = await searchState(page);
+  await page.waitForTimeout(3000);
+  const away2 = await searchState(page);
+  ok('on another page the search pauses and says so',
+     away2.active && /Search paused/.test(away2.banner), away2.banner.slice(0, 120));
+  ok('and leaves that page alone', away2.cards === away1.cards,
+     away1.cards + ' cards, then ' + away2.cards);
+  await page.evaluate(() => history.back());
+  const st = await untilDone(page, 240000);
+  ok('coming back, it carries on to the end',
+     st.stored === M.PROFILES.length && /Done!/.test(st.status),
+     st.stored + ' of ' + M.PROFILES.length + ' stored');
+  await ctx.close();
+}
+
+// FetLife putting an old picture of the page back: every node replaced by a
+// copy with no listeners. The panel and the Stop button looked right and did
+// nothing.
+{
+  const { ctx, page } = await startedSearch(10);
+  await page.waitForSelector('#asl-banner-stop', { timeout: 10000 });
+  await page.evaluate(() => { document.body.innerHTML = document.body.innerHTML; });
+  await page.waitForTimeout(2500);
+  await page.click('#asl-banner-stop');
+  await page.waitForTimeout(1500);
+  const st = await searchState(page);
+  ok('Stop Search still stops the search after the page was swapped for a copy',
+     !st.active, 'still active: ' + st.active);
+  const before = await page.evaluate(() => document.getElementById('asl').classList.contains('open'));
+  await page.evaluate(() => document.getElementById('asl-btn').click());
+  const after = await page.evaluate(() => document.getElementById('asl').classList.contains('open'));
+  ok('and the ASL button works again', before !== after, before + ' -> ' + after);
+  await ctx.close();
+}
+
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));
 process.exitCode = fails ? 1 : 0;

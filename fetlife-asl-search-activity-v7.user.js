@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.16.0
+// @version        9.17.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -438,13 +438,19 @@
     // BUILD UI
     // =====================
     function buildUI() {
+        // Clear out any copy of the panel already in the page. FetLife can put
+        // an old picture of the page back (going Back does it), and that
+        // picture includes this panel - looking right, with every button dead.
+        document.querySelectorAll('#asl, #asl-btn').forEach(e => e.remove());
         const btn = document.createElement('button');
         btn.id = 'asl-btn';
         btn.textContent = 'ASL';
         document.body.appendChild(btn);
+        uiButton = btn;
 
         const panel = document.createElement('div');
         panel.id = 'asl';
+        uiPanel = panel;
         panel.innerHTML = `
             <div class="hdr"><span>ASL Search + Activity v7</span><button id="asl-x">&times;</button></div>
             <div class="body">
@@ -925,7 +931,7 @@
     // every twenty profiles without ever leaving the page, so at this
     // library's size that was ~69,000 keys and two Sets rebuilt per twenty
     // people, on a tab already growing a card at a time. Counted, not timed.
-    async function harvestCards(cards, s, known) {
+    async function harvestCards(cards, s, known, countScanned) {
         const profiles = [];
         for (const card of cards) {
             const p = parseCard(card);
@@ -939,7 +945,7 @@
         const now = Date.now();
         let idx = 0;
         for (const p of profiles) {
-            s.scanned++;
+            if (countScanned !== false) s.scanned++;
             if (matchesFilter(p, s.params) && !existing.has(p.nickname) && !seen.has(p.nickname)) {
                 p.batch = s.batch;
                 p.batchPages = s.startPage + '-' + s.endPage;
@@ -1087,16 +1093,41 @@
     // so a list that drops old cards as it adds new ones still counts.
     // Returns how many appeared, and a plain account of what was tried, which
     // the halt message prints when nothing worked.
-    async function growPage(waitMs, taken) {
-        const unseen = () => {
+    // Is the tab still on the list this search was started on? A profile
+    // opened by accident, or any other page, is not somewhere to scroll and
+    // press buttons.
+    function onSearchPage(s) {
+        const here = window.location.href.split('?')[0].split('#')[0].replace(/\/+$/, '');
+        return here === String(s.baseURL || '').replace(/\/+$/, '');
+    }
+
+    function setBannerText(text) {
+        const el = document.getElementById('asl-banner-text');
+        if (el) el.textContent = text;
+    }
+
+    function namesOnPage() {
+        const names = new Set();
+        for (const c of memberCards()) names.add(c.getAttribute('data-member-card'));
+        return names;
+    }
+
+    // "Grew" means the page now shows somebody it did not show when this call
+    // began - by NAME, so a list that drops old cards as it adds new ones
+    // still counts, and so does scrolling back through people already
+    // collected after the list was rebuilt from the top.
+    async function growPage(waitMs, s) {
+        const before = namesOnPage();
+        const grownBy = () => {
             let n = 0;
-            for (const c of memberCards()) if (!taken.has(c.getAttribute('data-member-card'))) n++;
+            for (const c of memberCards()) if (!before.has(c.getAttribute('data-member-card'))) n++;
             return n;
         };
         const deadline = Date.now() + waitMs;
         let pressed = false;
         let targets = scrollTargets();
         while (Date.now() < deadline) {
+            if (!onSearchPage(s)) return { added: 0, note: '', away: true };
             // Most lazy lists watch a marker near the bottom and load when it
             // ENTERS the viewport. Scrolling down and staying there fires that
             // once and never again, so step away and come back each time.
@@ -1124,7 +1155,7 @@
                 if (more) { more.click(); pressed = true; }
             }
             await sleep(450);
-            const added = unseen();
+            const added = grownBy();
             if (added) return { added, note: '' };
         }
         const page = targets[0];
@@ -1136,6 +1167,7 @@
             Math.round(waitMs / 1000) + 's; ' + describeTail();
         return { added: 0, note };
     }
+
 
     function scrapCurrentPageAndContinue() {
         const s = getSavedState();
@@ -1158,6 +1190,7 @@
         const taken = new Set();   // nicknames already harvested from this page
         let firstBatch = true;     // the batch the page arrived with
         let misses = 0;            // quiet waits in a row on a list that grows
+        let empties = 0;           // looks in a row that found no profiles at all
         // Each quiet wait is longer than the last: if FetLife is slowing the
         // list down on purpose, asking again at the same pace does not help.
         const GROW_WAITS = [12000, 25000, 45000];
@@ -1172,50 +1205,85 @@
             if (!s || !s.active) return;
             const pageNum = getCurrentPageNumber();
 
+            // Somewhere else - a profile opened by accident, say. Wait for the
+            // list to come back rather than scrolling whatever page this is,
+            // and never call the search finished because of it.
+            if (!onSearchPage(s)) {
+                setBannerText('Search paused: this is not the list it was searching. ' +
+                              'Go back to it and the search carries on, or press Stop Search.');
+                await sleep(1000);
+                continue;
+            }
+
             const all = [...memberCards()];
             if (!all.length) {
+                // A list that was here and is being redrawn is empty for a
+                // moment; give it time. A page that ARRIVED empty has already
+                // had its wait (waitForCards) and is simply the end.
+                if (taken.size && ++empties < 15) { await sleep(1000); continue; }
                 await finishCrawl(s, pageNum, 'there were no profiles on the page.');
                 return;
             }
+            empties = 0;
 
             const fresh = all.filter(c => !taken.has(c.getAttribute('data-member-card')));
             for (const c of fresh) taken.add(c.getAttribute('data-member-card'));
 
             if (fresh.length) {
-                const { profiles } = await harvestCards(fresh, s, known);
+                // After a reload a scrolling list starts again from the top.
+                // Everything up to where the search had got to is ground
+                // already covered: collect it (it is all known, so nothing is
+                // stored twice) but do not count it as progress, or a reload
+                // would spend the load limit on people already scanned.
+                const retrace = !!s.grew && taken.size <= (s.highWater || 0);
+                const { profiles } = await harvestCards(fresh, s, known, !retrace);
                 if (firstBatch) {
                     firstBatch = false;
-                    // The people a page ARRIVES with are what a page turn is
-                    // judged by. The same ones again means nothing advanced.
                     const fp = pageFingerprint(profiles);
-                    if (s.lastFingerprint && s.lastFingerprint === fp) {
-                        haltCrawl(s,
-                            'Stopped: could not get more people to load. Scrolling added nothing (' +
-                            (s.growNote || 'no details') + '), and turning the page served the same ' +
-                            profiles.length + ' people again. The address was ' + window.location.href);
-                        return;
+                    // The people a page ARRIVES with are what a page TURN is
+                    // judged by - and only a turn. The same people after a
+                    // reload, or after coming back from another page, is what
+                    // a reload looks like; reading it as a failed turn stopped
+                    // a search for the offence of being interrupted.
+                    if (s.turning) {
+                        s.turning = false;
+                        if (s.lastFingerprint && s.lastFingerprint === fp) {
+                            haltCrawl(s,
+                                'Stopped: could not get more people to load. Scrolling added nothing (' +
+                                (s.growNote || 'no details') + '), and turning the page served the same ' +
+                                profiles.length + ' people again. The address was ' + window.location.href);
+                            return;
+                        }
+                        // Different people after a page turn: this list really
+                        // does page, so it never needs asking to grow again.
+                        if (s.lastFingerprint) s.paged = true;
                     }
-                    // Different people after a page turn: this list really
-                    // does page, so it never needs asking to grow again.
-                    if (s.lastFingerprint && s.lastFingerprint !== fp) s.paged = true;
                     s.lastFingerprint = fp;
                 }
-                s.loads = (s.loads || 0) + 1;
-                saveState(s);
 
-                const totalCount = await dbGetCount();
-                const prog = getProgress();
-                prog.lastPageCrawled = pageNum;
-                saveProgress(prog);
-                updateCrawlBanner(s, totalCount, pageNum, taken.size);
-                console.log('[ASL] Load', s.loads, ':', fresh.length, 'cards,',
-                            totalCount, 'total matches,', s.scanned, 'scanned.');
+                if (retrace) {
+                    saveState(s);
+                    setBannerText('Catching up to where the search left off: ' + taken.size +
+                                  ' of ' + s.highWater + ' people scrolled back through...');
+                } else {
+                    s.loads = (s.loads || 0) + 1;
+                    s.highWater = Math.max(s.highWater || 0, taken.size);
+                    saveState(s);
 
-                if (s.loads >= s.loadsWanted) {
-                    await finishCrawl(s, pageNum,
-                        'it reached the ' + s.loadsWanted + ' loads you asked for. ' +
-                        'Raise "How many loads to crawl" to go further.');
-                    return;
+                    const totalCount = await dbGetCount();
+                    const prog = getProgress();
+                    prog.lastPageCrawled = pageNum;
+                    saveProgress(prog);
+                    updateCrawlBanner(s, totalCount, pageNum, taken.size);
+                    console.log('[ASL] Load', s.loads, ':', fresh.length, 'cards,',
+                                totalCount, 'total matches,', s.scanned, 'scanned.');
+
+                    if (s.loads >= s.loadsWanted) {
+                        await finishCrawl(s, pageNum,
+                            'it reached the ' + s.loadsWanted + ' loads you asked for. ' +
+                            'Raise "How many loads to crawl" to go further.');
+                        return;
+                    }
                 }
             }
 
@@ -1223,13 +1291,18 @@
             // been seen to page, stop asking, so a paging crawl pays for the
             // question exactly once.
             const grown = (s.paged && !s.grew) ? { added: 0, note: '' }
-                                               : await growPage(GROW_WAITS[Math.min(misses, GROW_WAITS.length - 1)], taken);
+                                               : await growPage(GROW_WAITS[Math.min(misses, GROW_WAITS.length - 1)], s);
+            if (grown.away) continue;           // the pause at the top handles it
             if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
                 misses = 0;
                 s.grew = true;
                 saveState(s);
+                if (namesOnPage().size < (s.highWater || 0) && taken.size >= (s.highWater || 0)) {
+                    setBannerText('Catching up to where the search left off: the list shows ' +
+                                  namesOnPage().size + ' of ' + s.highWater + ' people so far...');
+                }
                 await sleep(s.params.delay);
                 continue;
             }
@@ -1243,10 +1316,9 @@
                 if (++misses < GROW_TRIES) {
                     // Say so while it waits. Anything that appears counts,
                     // however it got there - including a button pressed by hand.
-                    const bt = document.getElementById('asl-banner-text');
-                    if (bt) bt.textContent = 'FetLife has not loaded more people yet (try ' + misses +
+                    setBannerText('FetLife has not loaded more people yet (try ' + misses +
                         ' of ' + GROW_TRIES + '). Still waiting - if you can see a "Show more" ' +
-                        'button at the bottom of the list, press it and the search carries on.';
+                        'button at the bottom of the list, press it and the search carries on.');
                     await sleep(s.params.delay);
                     continue;
                 }
@@ -1258,6 +1330,7 @@
             // It never grew, so try it as a list that pages - and remember
             // what the scrolling saw, in case the page turn fails as well.
             s.growNote = grown.note;
+            s.turning = true;
             const nextURL = nextPageHref(pageNum + 1) ||
                             (s.baseURL + '?page=' + (pageNum + 1));
             s.currentPage = pageNum + 1;
@@ -1269,6 +1342,7 @@
             return;   // this page is done; the next load picks the crawl up
         }
     }
+
 
     // A search that ends has to say why. "It reached the number of loads you
     // asked for" and "FetLife stopped handing over more people" look identical
@@ -1287,12 +1361,14 @@
     }
 
     function endBanner(message, colour) {
-        let el = document.getElementById('asl-crawl-banner');
+        let el = (bannerEl && bannerEl.isConnected) ? bannerEl : null;
         if (!el) {
+            document.querySelectorAll('#asl-crawl-banner').forEach(e => e.remove());
             el = document.createElement('div');
             el.className = 'asl-crawl-banner';
             el.id = 'asl-crawl-banner';
             document.body.prepend(el);
+            bannerEl = el;
         }
         el.style.background = colour;
         el.innerHTML = '';
@@ -1382,7 +1458,9 @@
     // =====================
     async function showCrawlBanner(s) {
         removeCrawlBanner();
-        const count = await dbGetCount();
+        bannerBusy = true;
+        let count = 0;
+        try { count = await dbGetCount(); } finally { bannerBusy = false; }
         // That await can outlive the crawl: a page that halts the moment it is
         // scraped finishes before this resolves, and drawing now would paint
         // the running banner back over the explanation.
@@ -1396,7 +1474,8 @@
             <button id="asl-banner-stop">Stop Search</button>
         `;
         document.body.prepend(banner);
-        document.getElementById('asl-banner-stop').addEventListener('click', stopCrawl);
+        bannerEl = banner;
+        banner.querySelector('#asl-banner-stop').addEventListener('click', stopCrawl);
     }
 
     function updateCrawlBanner(s, totalMatches, pageNum, onPage) {
@@ -1422,8 +1501,40 @@
     }
 
     function removeCrawlBanner() {
-        const el = document.getElementById('asl-crawl-banner');
-        if (el) el.remove();
+        document.querySelectorAll('#asl-crawl-banner').forEach(e => e.remove());
+        bannerEl = null;
+    }
+
+    // FetLife moves between pages without loading a new document, and going
+    // Back puts an old picture of the page on screen. Either way this script
+    // keeps running but its panel and banner are gone, or are back as copies
+    // whose buttons do nothing - which is "I press Stop Search and nothing
+    // happens". Once a second, check that what is on screen is the live
+    // thing, and rebuild it when it is not.
+    function keepUiAlive() {
+        setInterval(() => {
+            try {
+                if (!document.body) return;
+                if (!style.isConnected) document.head.appendChild(style);
+                const panelLive = uiPanel && uiPanel.isConnected && uiButton && uiButton.isConnected &&
+                                  document.getElementById('asl') === uiPanel;
+                if (!panelLive) buildUI();
+
+                const s = getSavedState();
+                const shown = document.getElementById('asl-crawl-banner');
+                if (shown && shown !== bannerEl) {
+                    // A dead copy. Replace it with a live one saying the same.
+                    const running = !!shown.querySelector('#asl-banner-stop');
+                    const text = (shown.querySelector('span') || {}).textContent || '';
+                    const colour = shown.style.background;
+                    removeCrawlBanner();
+                    if (s && s.active) showCrawlBanner(s);
+                    else if (!running && text) endBanner(text, colour || '#357');
+                } else if (!shown && !bannerBusy && s && s.active && crawlRunning) {
+                    showCrawlBanner(s);
+                }
+            } catch (e) { console.error('[ASL] keepUiAlive:', e); }
+        }, 1000);
     }
 
     async function stopCrawl() {
@@ -1477,10 +1588,15 @@
             return Promise.resolve('');
         }
         return new Promise((resolve) => {
+            // A download that never answers must not hold the search up
+            // for ever: give up on the picture, keep the person.
+            setTimeout(() => { note('Download timed out'); resolve(''); }, 25000);
             try {
                 gmRequest({
                     method: 'GET',
                     url: url,
+                    timeout: 20000,
+                    ontimeout: function() { note('Download timed out'); resolve(''); },
                     responseType: 'arraybuffer',
                     headers: {
                         'Referer': 'https://fetlife.com/',
@@ -2756,6 +2872,12 @@
     // True while a search is collecting people. The photo worker waits for it
     // the same way it waits for an activity check.
     let crawlRunning = false;
+    // The live panel, button and banner. Anything on screen with their ids
+    // that is not these objects is a dead copy.
+    let uiPanel = null;
+    let uiButton = null;
+    let bannerEl = null;
+    let bannerBusy = false;
 
     // A profile whose picture could not be found is not retried for a week.
     // Without this, every redraw re-queues the same hopeless profiles and the
@@ -3356,6 +3478,14 @@
             seedChromeFromHeader();
             await purgeSharedAvatars();
             buildUI();
+            keepUiAlive();
+            // A page brought back from the browser's back/forward cache resumes
+            // with its links to Tampermonkey cut, so a picture download can
+            // hang for good and take the search with it. Start clean instead.
+            window.addEventListener('pageshow', e => {
+                const live = getSavedState();
+                if (e.persisted && live && live.active) window.location.reload();
+            });
 
             if (repaired) await clearPhotoGiveUps();
 

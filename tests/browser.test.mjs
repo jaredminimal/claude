@@ -160,10 +160,10 @@ await page.click('#asl-go');
 await page.waitForFunction(() => {
   const s = document.getElementById('asl-rtab-count');
   return s && /\(\d+\)/.test(s.textContent);
-}, { timeout: 90000 });
+}, null, { timeout: 90000 });
 await page.waitForFunction(() => {
   try { return !JSON.parse(localStorage.getItem('asl_search_state')||'{}').active; } catch(e){ return false; }
-}, { timeout: 90000 });
+}, null, { timeout: 90000 });
 
 const counts = await page.evaluate(async () => {
   const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
