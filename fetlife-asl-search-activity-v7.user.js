@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.14.1
+// @version        9.15.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -552,11 +552,11 @@
                     <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
                         <label class="fl" style="margin:0;white-space:nowrap">Sort by</label>
                         <select id="asl-active-sort" style="width:auto;margin:0">
-                            <option value="newest" selected>Newest first</option>
+                            <option value="checked" selected>Recently checked</option>
+                            <option value="newest">Newest first</option>
                             <option value="activity">Last active</option>
                             <option value="age-asc">Age (youngest)</option>
                             <option value="age-desc">Age (oldest)</option>
-                            <option value="checked">Recently checked</option>
                         </select>
                     </div>
                     <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
@@ -815,6 +815,12 @@
     // START A NEW SEARCH
     // =====================
     function startNewSearch() {
+        // The page no longer reloads between loads, so an activity check from
+        // the last search can still be running when the next search starts -
+        // a reload used to end it. Two jobs asking FetLife for things at once
+        // is a faster rate than either setting says. Stop the check; the one
+        // that starts when this search finishes picks up everyone unchecked.
+        if (activityCheckRunning) activityCheckAbort = true;
         // Force-clear any stuck search state
         const old = getSavedState();
         if (old && old.active) {
@@ -1058,11 +1064,12 @@
         const s = getSavedState();
         if (!s || !s.active) return;
         waitForCards(() => {
+            crawlRunning = true;
             runCrawl().catch(e => {
                 console.error('[ASL] Crawl failed:', e);
                 const live = getSavedState();
                 if (live) haltCrawl(live, 'The crawl stopped on an error: ' + e.message);
-            });
+            }).finally(() => { crawlRunning = false; });
         });
     }
 
@@ -1073,6 +1080,8 @@
     async function runCrawl() {
         const taken = new Set();   // nicknames already harvested from this page
         let firstBatch = true;     // the batch the page arrived with
+        let misses = 0;            // quiet waits in a row on a list that grows
+        const GROW_TRIES = 3;
         const known = {
             existing: await dbGetNicknames(),
             seen: await dbGetSeenNicknames(),
@@ -1085,7 +1094,7 @@
 
             const all = [...memberCards()];
             if (!all.length) {
-                await finishCrawl(s, pageNum);
+                await finishCrawl(s, pageNum, 'there were no profiles on the page.');
                 return;
             }
 
@@ -1123,7 +1132,9 @@
                             totalCount, 'total matches,', s.scanned, 'scanned.');
 
                 if (s.loads >= s.loadsWanted) {
-                    await finishCrawl(s, pageNum);
+                    await finishCrawl(s, pageNum,
+                        'it reached the ' + s.loadsWanted + ' loads you asked for. ' +
+                        'Raise "How many loads to crawl" to go further.');
                     return;
                 }
             }
@@ -1136,15 +1147,26 @@
             if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
+                misses = 0;
                 s.grew = true;
                 saveState(s);
                 await sleep(s.params.delay);
                 continue;
             }
 
-            // It will not grow.
+            // It did not grow this time. On a list that has been growing, one
+            // quiet stretch is not the end: FetLife can take longer than a
+            // single wait to answer, and the first version read that as "no
+            // more people" and stopped well short. Ask three times, each with
+            // its own press of Show more, before believing it.
             if (s.grew) {
-                await finishCrawl(s, pageNum);
+                if (++misses < GROW_TRIES) {
+                    await sleep(s.params.delay);
+                    continue;
+                }
+                await finishCrawl(s, pageNum,
+                    'FetLife stopped loading more people after ' + GROW_TRIES + ' tries (' +
+                    grown.note + ').');
                 return;
             }
             // It never grew, so try it as a list that pages - and remember
@@ -1162,14 +1184,38 @@
         }
     }
 
-    async function finishCrawl(s, pageNum) {
+    // A search that ends has to say why. "It reached the number of loads you
+    // asked for" and "FetLife stopped handing over more people" look identical
+    // from the outside - the scrolling just stops - and only one of them is a
+    // problem. The reason stays on screen in the banner until it is closed.
+    async function finishCrawl(s, pageNum, why) {
         s.active = false;
+        s.finishWhy = why || '';
         saveState(s);
         const prog = getProgress();
         prog.lastPageCrawled = pageNum;
         saveProgress(prog);
-        removeCrawlBanner();
+        if (why) endBanner('Search finished: ' + why + ' ' + s.scanned + ' people scanned.', '#357');
+        else removeCrawlBanner();
         onPhase1Complete(s);
+    }
+
+    function endBanner(message, colour) {
+        let el = document.getElementById('asl-crawl-banner');
+        if (!el) {
+            el = document.createElement('div');
+            el.className = 'asl-crawl-banner';
+            el.id = 'asl-crawl-banner';
+            document.body.prepend(el);
+        }
+        el.style.background = colour;
+        el.innerHTML = '';
+        const span = document.createElement('span');
+        span.textContent = message;
+        const btn = document.createElement('button');
+        btn.textContent = 'Close';
+        btn.addEventListener('click', removeCrawlBanner);
+        el.appendChild(span); el.appendChild(btn);
     }
 
     // Called when Phase 1 (page crawling) finishes
@@ -1181,11 +1227,13 @@
         document.querySelector('#asl-tabs button[data-t="results"]')?.click();
 
         if (activityDays > 0 && totalCount > 0) {
-            setStatus('Phase 1 done — ' + totalCount + ' matches from ' + s.scanned + ' scanned. Starting activity check...');
+            setStatus('Search finished' + (s.finishWhy ? ': ' + s.finishWhy : '.') + ' ' + totalCount +
+                      ' matches from ' + s.scanned + ' scanned. Starting activity check...');
             await loadAndDisplayResults();
             setTimeout(() => startActivityCheck(), 1500);
         } else {
-            setStatus('Done! ' + totalCount + ' matches from ' + s.scanned + ' profiles scanned.');
+            setStatus('Done! ' + totalCount + ' matches from ' + s.scanned + ' profiles scanned.' +
+                      (s.finishWhy ? ' Search finished: ' + s.finishWhy : ''));
             await loadAndDisplayResults();
         }
     }
@@ -1282,21 +1330,7 @@
         prog.lastPageCrawled = getCurrentPageNumber();
         saveProgress(prog);
         console.warn('[ASL]', message);
-        let el = document.getElementById('asl-crawl-banner');
-        if (!el) {
-            el = document.createElement('div');
-            el.className = 'asl-crawl-banner';
-            el.id = 'asl-crawl-banner';
-            document.body.prepend(el);
-        }
-        el.style.background = '#8a2';
-        el.innerHTML = '';
-        const span = document.createElement('span');
-        span.textContent = message;
-        const btn = document.createElement('button');
-        btn.textContent = 'Close';
-        btn.addEventListener('click', removeCrawlBanner);
-        el.appendChild(span); el.appendChild(btn);
+        endBanner(message, '#8a2');
         setStatus(message);
         loadAndDisplayResults();
     }
@@ -2097,6 +2131,13 @@
     }
 
     async function startActivityCheck(refreshAvatars, explicitProfiles) {
+        // Never two checks at once. One that has been told to stop can still
+        // be inside its wait, so give it a moment to finish before starting.
+        for (let i = 0; activityCheckRunning && i < 40; i++) {
+            activityCheckAbort = true;
+            await sleep(250);
+        }
+        if (activityCheckRunning) return;
         const results = await dbGetAllResults();
         if (results.length === 0) {
             setStatus('No results to check activity for.');
@@ -2626,6 +2667,9 @@
     const photoQueued = new Set();
     let photoWorkerRunning = false;
     let activityCheckRunning = false;
+    // True while a search is collecting people. The photo worker waits for it
+    // the same way it waits for an activity check.
+    let crawlRunning = false;
 
     // A profile whose picture could not be found is not retried for a week.
     // Without this, every redraw re-queues the same hopeless profiles and the
@@ -2730,7 +2774,7 @@
             while (photoQueue.length && !lockoutDetected) {
                 // The activity check is the job the user actually asked for.
                 // Never make requests alongside it.
-                if (activityCheckRunning) { updatePhotoStatus(); await sleep(5000); continue; }
+                if (activityCheckRunning || crawlRunning) { updatePhotoStatus(); await sleep(5000); continue; }
                 const job = photoQueue.shift();
                 photoQueued.delete(job.nickname);
                 // Skip anything scrolled or filtered off the list since queuing.
@@ -2830,9 +2874,9 @@
         const left = photoQueue.length + (photoWorkerRunning ? 1 : 0);
         if (lockoutDetected) {
             el.textContent = 'Photo loading stopped — FetLife locked you out.';
-        } else if (activityCheckRunning && left) {
-            el.textContent = 'Background refresh paused until the activity check finishes — ' +
-                left + ' waiting.';
+        } else if ((activityCheckRunning || crawlRunning) && left) {
+            el.textContent = 'Background refresh paused until the ' +
+                (crawlRunning ? 'search' : 'activity check') + ' finishes — ' + left + ' waiting.';
         } else if (left) {
             el.textContent = 'Refreshing photos & activity… ' + left +
                 ' to go. The blue dot is the one loading now.';
@@ -3115,7 +3159,7 @@
 
         // Render both lists
         const resultsSort = (document.getElementById('asl-sort') || {}).value || 'newest';
-        const activeSort = (document.getElementById('asl-active-sort') || {}).value || 'newest';
+        const activeSort = (document.getElementById('asl-active-sort') || {}).value || 'checked';
         // Dividers only earn their place when more than one search is in view.
         await renderProfileList('asl-res', shownResults, resultsSort, activityDays, rBatch === 'all');
         await renderProfileList('asl-active-res', shownActive, activeSort, activityDays, aBatch === 'all');

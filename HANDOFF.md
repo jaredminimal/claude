@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.14.1**, working tree clean and pushed.
+script version **9.15.0**, working tree clean and pushed.
 
 ---
 
@@ -502,6 +502,30 @@ context, so every "everyone was stored" check after the first scroll mode
 passed on profiles an earlier crawl had saved. Each crawl gets a fresh context
 now, and with window-only scrolling restored the container case fails at
 "8 of 24 stored".
+
+### 7.13 Scrolling works on the live site; searches now say why they end
+
+**(2026-12-16.)** Jared ran v9.14.1 on the real kinksters page: it scrolled
+and collected people, so the v9.14 scrolling changes are confirmed live. It
+then "stopped well short of how far it could have scrolled", and the activity
+check started. Which of the two endings he hit is NOT known: the load limit
+(he had been told to set 10) or one quiet 12s wait being read as the end of
+the list. v9.15.0 removes the ambiguity rather than guessing:
+
+- `finishCrawl(s, pageNum, why)` takes a reason and leaves it in the banner
+  (`endBanner`, blue-grey, stays until closed) and the status line: "it
+  reached the N loads you asked for", or "FetLife stopped loading more people
+  after 3 tries (scrolled to X of Y, ...)".
+- A list that has been growing is asked `GROW_TRIES = 3` times, one press
+  each, before it is believed finished. One slow answer used to end the run.
+- **A search and an activity check never overlap.** The page no longer reloads
+  between loads, so the check a finished search starts is still alive when the
+  next search begins. `startNewSearch` stops it, `startActivityCheck` waits
+  for a running one to end and refuses to double up, and the photo worker
+  waits on `crawlRunning` as it does on `activityCheckRunning`.
+- The check starting by itself after a search is BY DESIGN
+  (`onPhase1Complete`, when the activity filter is not "Any"). Jared asked.
+- Active tab defaults to "Recently checked" (his request).
 
 ### 7.6 The strategic question, answered 2026-09-20
 

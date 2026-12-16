@@ -53,7 +53,7 @@ await ctx.route('**://*fetlife.com/**', async route => {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container' };
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky' };
     if (shapes[MODE])
       return route.fulfill({ status:200, contentType:'text/html',
         body:M.infiniteKinkstersPage(shapes[MODE]) });
@@ -84,7 +84,7 @@ async function crawl(mode, loads) {
     document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
   });
   await page.evaluate(() => document.getElementById('asl-go').click());
-  const until = Date.now() + 120000;
+  const until = Date.now() + 150000;
   let state = null;
   while (Date.now() < until) {
     state = await page.evaluate(() => {
@@ -165,9 +165,11 @@ ok('a list that auto-loads and THEN wants a button is crawled all the way',
    mixed.stored + ' of ' + M.PROFILES.length + ' stored');
 // One press per batch. The last one is the probe that proves the list is
 // finished, and it only happens because this mock leaves the button up.
-ok('the button is pressed once per batch, never in a burst',
-   mixed.clicks >= 1 && mixed.clicks <= 2,
-   mixed.clicks + ' clicks (1 to load the last batch, 1 to find there is no more)');
+// One press loads the last batch. Then the end of the list is asked three
+// times, one press each, a full wait apart - this mock leaves its button up.
+ok('the button is pressed once per attempt, never in a burst',
+   mixed.clicks >= 1 && mixed.clicks <= 4,
+   mixed.clicks + ' clicks (1 to load the last batch, at most 3 to confirm the end)');
 ok('still without navigating', mixed.served.length === 1,
    'requested the page ' + mixed.served.length + ' times');
 ok('and it finishes cleanly',
@@ -180,6 +182,67 @@ ok('a list that scrolls inside its own container is crawled too',
    boxed.stored === M.PROFILES.length, boxed.stored + ' of ' + M.PROFILES.length + ' stored');
 ok('without navigating', boxed.served.length === 1,
    'requested the page ' + boxed.served.length + ' times');
+
+// A search that ends has to say why: "you asked for this many" and "FetLife
+// stopped handing people over" look the same from outside.
+ok('a search that ran out of list says so, and what it tried',
+   /stopped loading more people after 3 tries \(the page was scrolled to/.test(infinite.banner),
+   infinite.banner.slice(0, 200));
+const capped = await crawl('infinite', 2);
+ok('a search that hit its load limit stops there', capped.stored === 2 * M.SCROLL_BATCH,
+   capped.stored + ' stored');
+ok('and says it was the limit, not the list',
+   /reached the 2 loads you asked for/.test(capped.banner) &&
+   /reached the 2 loads you asked for/.test(capped.status), capped.banner.slice(0, 160));
+
+// One slow answer is not the end of the list. This page goes quiet for 14s
+// after its second lot - longer than a single wait - and then carries on.
+const flaky = await crawl('flaky', 10);
+ok('a list that goes quiet for a while is waited for, not abandoned',
+   flaky.stored === M.PROFILES.length, flaky.stored + ' of ' + M.PROFILES.length + ' stored');
+
+// A search and an activity check never run together. The page no longer
+// reloads between loads, so a check left running by the last search is still
+// alive when the next one starts.
+{
+  MODE = 'infinite'; served = [];
+  const ctx = await freshContext();
+  const page = await ctx.newPage();
+  await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  const start = loads => page.evaluate(n => {
+    document.getElementById('asl').classList.add('open');
+    document.getElementById('asl-spd').value = '1';
+    document.getElementById('asl-mp').value = String(n);
+    document.getElementById('asl-activity').value = '90';
+    document.getElementById('asl-act-min').value = '1';
+    document.getElementById('asl-act-max').value = '1';
+    document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
+    document.getElementById('asl-go').click();
+  }, loads);
+  const acts = () => page.evaluate(() => window.__req.filter(u => /\/activity/.test(u)).length);
+  await start(1);                       // one load, then the check starts by itself
+  await page.waitForFunction(
+    () => document.getElementById('asl-stop-activity').style.display === 'block', null, { timeout: 30000 });
+  await start(10);                      // a second search, with that check mid-run
+  await page.waitForTimeout(2500);      // let a request already in flight land
+  const base = await acts();
+  let during = base, checkAlive = null;
+  for (let i = 0; i < 90; i++) {
+    const st = await page.evaluate(() => ({
+      active: !!JSON.parse(localStorage.getItem('asl_search_state') || '{}').active,
+      stop: document.getElementById('asl-stop-activity').style.display }));
+    if (!st.active) break;
+    if (checkAlive === null) checkAlive = st.stop === 'block';
+    during = Math.max(during, await acts());
+    await page.waitForTimeout(1000);
+  }
+  ok('starting a search stops an activity check that is still running', checkAlive === false,
+     'check still running: ' + checkAlive);
+  ok('and nothing asks FetLife for activity while the search runs', during === base,
+     base + ' requests before, ' + during + ' by the end');
+  await ctx.close();
+}
 
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));

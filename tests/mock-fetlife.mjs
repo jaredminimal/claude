@@ -170,6 +170,9 @@ export function infiniteKinkstersPage(mode = 'scroll') {
         const next = window.__ALL.slice(window.__shown, window.__shown + ${SCROLL_BATCH});
         window.__shown += next.length;
         window.__loads++;
+        // 'flaky': after the second lot, go quiet for longer than one of the
+        // crawl's waits - a slow answer, not the end of the list.
+        if ('${mode}' === 'flaky' && window.__loads === 2) window.__deadUntil = Date.now() + 14000;
         const list = document.getElementById('list');
         for (const p of next) {
           const d = document.createElement('div');
@@ -206,6 +209,7 @@ export function infiniteKinkstersPage(mode = 'scroll') {
         // Load more a moment after the bottom comes into view, the way a real
         // lazy list does - never instantly, so the crawl has to wait for it.
         new IntersectionObserver(function (entries) {
+          if (Date.now() < (window.__deadUntil || 0)) return;
           if (entries.some(e => e.isIntersecting)) setTimeout(appendMore, 250);
         }).observe(document.getElementById('sentinel'));
       }
