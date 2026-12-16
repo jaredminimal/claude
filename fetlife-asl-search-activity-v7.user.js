@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.12.0
+// @version        9.13.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -908,7 +908,13 @@
     // Take the profiles out of a set of cards and store the ones that match.
     // Shared by both crawl modes, so a page that grows and a page that turns
     // record a profile exactly the same way.
-    async function harvestCards(cards, s) {
+    // `known` is read ONCE per crawl and carried, not re-read per batch. It
+    // used to be re-read every batch, which was fine when a batch meant a page
+    // load: the page was gone afterwards. A scrolling crawl takes a batch
+    // every twenty profiles without ever leaving the page, so at this
+    // library's size that was ~69,000 keys and two Sets rebuilt per twenty
+    // people, on a tab already growing a card at a time. Counted, not timed.
+    async function harvestCards(cards, s, known) {
         const profiles = [];
         for (const card of cards) {
             const p = parseCard(card);
@@ -916,8 +922,8 @@
         }
         if (!profiles.length) return { profiles, added: 0 };
 
-        const existing = await dbGetNicknames();
-        const seen = await dbGetSeenNicknames();
+        const existing = known.existing;
+        const seen = known.seen;
         const newResults = [];
         const now = Date.now();
         let idx = 0;
@@ -941,6 +947,7 @@
             }));
             await dbPutResults(newResults);
             await dbAddSeenNicknames(newResults.map(r => r.nickname));
+            for (const r of newResults) seen.add(r.nickname);
         }
         return { profiles, added: newResults.length };
     }
@@ -949,12 +956,29 @@
         return document.querySelectorAll('[data-member-card]');
     }
 
+    // The same list loads two different ways: sometimes more people appear on
+    // their own at the bottom, sometimes a "Show more" button has to be
+    // pressed. Find that button, when it is there, without ever pressing one
+    // that belongs to a profile card ("show more writings" and the like).
+    function showMoreButton() {
+        const wanted = ['show more', 'load more', 'show more results', 'see more'];
+        for (const el of document.querySelectorAll('button, a, [role="button"]')) {
+            if (el.closest('[data-member-card]')) continue;
+            const t = (el.textContent || '').trim().toLowerCase();
+            if (!wanted.includes(t)) continue;
+            if (el.offsetParent === null) continue;      // not on screen
+            return el;
+        }
+        return null;
+    }
+
     // FetLife's kinksters pages stopped paging and now load more as you reach
     // the bottom (2026-12). There is no second page to navigate to there, so
     // growing this one IS the crawl. Returns how many cards appeared.
     async function growPage(waitMs) {
         const before = memberCards().length;
         const deadline = Date.now() + waitMs;
+        let pressed = false;
         while (Date.now() < deadline) {
             // Most lazy lists watch a marker near the bottom and load when it
             // ENTERS the viewport. Scrolling down and staying there fires that
@@ -962,6 +986,15 @@
             window.scrollBy(0, -600);
             await sleep(150);
             window.scrollTo(0, document.documentElement.scrollHeight);
+            // And when the list wants a button instead, press it - ONCE.
+            // One press is one batch, so the delay setting still means
+            // something; pressing again while the first is still loading is a
+            // burst, and a burst is what gets the account locked out. A press
+            // that grows nothing within this budget means the list is done.
+            if (!pressed) {
+                const more = showMoreButton();
+                if (more) { more.click(); pressed = true; }
+            }
             await sleep(450);
             const now = memberCards().length;
             if (now > before) return now - before;
@@ -987,6 +1020,10 @@
     // one, which is how this always worked.
     async function runCrawl() {
         let harvested = 0;     // cards already taken from the page on screen
+        const known = {
+            existing: await dbGetNicknames(),
+            seen: await dbGetSeenNicknames(),
+        };
 
         while (true) {
             const s = getSavedState();
@@ -1003,7 +1040,7 @@
             harvested = all.length;
 
             if (fresh.length) {
-                const { profiles } = await harvestCards(fresh, s);
+                const { profiles } = await harvestCards(fresh, s, known);
                 // Two identical batches running means nothing is advancing.
                 const fp = pageFingerprint(profiles);
                 if (s.lastFingerprint && s.lastFingerprint === fp) {

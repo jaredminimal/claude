@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.12.0**, working tree clean and pushed.
+script version **9.13.0**, working tree clean and pushed.
 
 ---
 
@@ -435,6 +435,41 @@ list, a paging list that stopped honouring `?page=` (halts and explains), and
 `mock-fetlife.infiniteKinkstersPage()` - a real inline IntersectionObserver
 appending real cards, so the crawl has to scroll for them. The last asserts
 the page is requested ONCE and all 24 people are collected.
+
+### 7.11 The list loads BOTH ways, and the dedup sets were re-read per batch
+
+**(2026-12-16, same day as 7.10.)** Jared, watching the live page: *"It
+auto-loads, and sometimes it goes to a place where you scroll far enough, and
+it says Show more."* Both, on the same list, in one run.
+
+`growPage` only scrolled, so the moment the button appeared the crawl saw no
+growth and called it the end of the list. It now scrolls AND presses a
+"Show more" when one is on screen. `showMoreButton()` skips any control inside
+a `[data-member-card]` (a card's own "show more writings") and anything hidden
+(`offsetParent === null`), which is what makes the mixed case work: the button
+exists in the markup from the start and only counts once it is shown.
+
+**One press per `growPage` call**, never a re-press on a timer. The first
+version re-pressed every 3 seconds and fired four presses where one was
+needed, because the mock leaves the button up after the list is exhausted.
+One press is one batch, so the delay still means something and a burst cannot
+happen. A press that grows nothing inside the budget means the list is done.
+
+Also: `harvestCards` re-read BOTH dedup sets from IndexedDB on every batch.
+That was fine when a batch meant a page load - the page was gone afterwards -
+but a scrolling crawl takes a batch every twenty profiles without ever leaving
+the page, so at this library's size it was ~69,000 keys and two Sets rebuilt
+per twenty people, on a tab already growing a card at a time. They are read
+ONCE per crawl now and carried (`known`), with `seen` kept in step in memory.
+
+`tests/pagination.test.mjs` is five worlds now: pages; pages that stopped
+honouring `?page=`; auto-loading scroll; "Show more" only; and **auto-load
+that turns into a button part-way**, which is what the live page does.
+
+**Jared's open question**, not yet answered: whether FetLife still caps a list
+at ~10,000. If it does, no crawler beats it on one page - the answer is
+narrower lists (a city's kinksters page rather than a state's), which the
+crawl already supports, since it starts from whatever page you are on.
 
 ### 7.6 The strategic question, answered 2026-09-20
 

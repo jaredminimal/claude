@@ -49,8 +49,10 @@ await ctx.route('**://*fetlife.com/**', async route => {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    if (MODE === 'infinite')
-      return route.fulfill({ status:200, contentType:'text/html', body:M.infiniteKinkstersPage() });
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed' };
+    if (shapes[MODE])
+      return route.fulfill({ status:200, contentType:'text/html',
+        body:M.infiniteKinkstersPage(shapes[MODE]) });
     // 'broken' is a paging page that stopped honouring ?page=.
     const give = MODE === 'broken' ? 1 : asked;
     return route.fulfill({ status:200, contentType:'text/html', body:M.kinkstersPage(give) });
@@ -92,8 +94,9 @@ async function crawl(mode, loads) {
     const rows = await new Promise(r => { const t = db.transaction('results','readonly').objectStore('results').getAll(); t.onsuccess = () => r(t.result); });
     db.close(); return rows.length;
   }).catch(() => -1);
+  const clicks = await page.evaluate(() => window.__clicks || 0).catch(() => 0);
   await page.close();
-  return { ...state, served: served.slice(), stored };
+  return { ...state, served: served.slice(), stored, clicks };
 }
 
 console.log('\nPAGINATION');
@@ -127,6 +130,34 @@ ok('and everyone on it is collected, not just the first screenful',
 ok('it finishes on its own when the page stops growing',
    !infinite.active && /Done!/.test(infinite.status), infinite.status.slice(0, 120));
 ok('with no halt banner', !/served the same/.test(infinite.banner), infinite.banner.slice(0, 120));
+
+// The other half of the same list: nothing loads until "Show more" is pressed.
+const button = await crawl('showmore', 10);
+ok('a "Show more" list is crawled by pressing it',
+   button.stored === M.PROFILES.length,
+   button.stored + ' of ' + M.PROFILES.length + ' stored');
+ok('without navigating anywhere', button.served.length === 1,
+   'requested the page ' + button.served.length + ' times');
+ok('pressing it once per batch, not in a storm',
+   button.clicks >= 2 && button.clicks <= 6, button.clicks + ' clicks for 3 batches');
+ok('and it finishes cleanly',
+   !button.active && /Done!/.test(button.status), button.status.slice(0, 120));
+
+// What the live page actually does: it appends on its own for a while, then
+// stops and puts up a "Show more" instead. One crawl has to do both.
+const mixed = await crawl('mixed', 10);
+ok('a list that auto-loads and THEN wants a button is crawled all the way',
+   mixed.stored === M.PROFILES.length,
+   mixed.stored + ' of ' + M.PROFILES.length + ' stored');
+// One press per batch. The last one is the probe that proves the list is
+// finished, and it only happens because this mock leaves the button up.
+ok('the button is pressed once per batch, never in a burst',
+   mixed.clicks >= 1 && mixed.clicks <= 2,
+   mixed.clicks + ' clicks (1 to load the last batch, 1 to find there is no more)');
+ok('still without navigating', mixed.served.length === 1,
+   'requested the page ' + mixed.served.length + ' times');
+ok('and it finishes cleanly',
+   !mixed.active && /Done!/.test(mixed.status), mixed.status.slice(0, 120));
 
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));

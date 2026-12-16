@@ -139,7 +139,10 @@ function cardHtml(p) {
     </div>`;
 }
 
-export function infiniteKinkstersPage() {
+// The same list, loading either way. `mode` 'scroll' appends when the bottom
+// comes into view; 'button' does nothing until a "Show more" is pressed. The
+// live page does both, so the crawl has to handle both.
+export function infiniteKinkstersPage(mode = 'scroll') {
   const data = PROFILES.map(p => ({
     nick: p.nick, age: p.age, gender: p.gender, role: p.role, city: p.city,
     pic: picUrl(p, 160),
@@ -148,7 +151,12 @@ export function infiniteKinkstersPage() {
     <header><img src="${HEADER_PIC}" alt="you"></header>
     <main id="list">${PROFILES.slice(0, SCROLL_BATCH).map(cardHtml).join('\n')}</main>
     <div style="height:1200px"></div>
-    <div id="sentinel" style="height:40px">loading more...</div>
+    <div id="sentinel" style="height:40px">${mode === 'button' ? '' : 'loading more...'}</div>
+    ${mode === 'button' ? '<button id="showmore">Show more</button>' : ''}
+    ${mode === 'mixed' ? '<button id="showmore" style="display:none">Show more</button>' : ''}
+    <div data-member-card="decoy-card-control" style="display:none">
+      <button>Show more</button>
+    </div>
     <script>
       window.__ALL = ${JSON.stringify(data)};
       window.__shown = ${SCROLL_BATCH};
@@ -169,11 +177,34 @@ export function infiniteKinkstersPage() {
           list.appendChild(d);
         }
       }
-      // Load more a moment after the bottom comes into view, the way a real
-      // lazy list does - never instantly, so the crawl has to wait for it.
-      new IntersectionObserver(function (entries) {
-        if (entries.some(e => e.isIntersecting)) setTimeout(appendMore, 250);
-      }).observe(document.getElementById('sentinel'));
+      window.__clicks = 0;
+      if ('${mode}' === 'mixed') {
+        // What the live page does: it appends on its own for a while, then
+        // stops and asks for a button press instead.
+        var autoLeft = 1;
+        var obs = new IntersectionObserver(function (entries) {
+          if (!entries.some(e => e.isIntersecting)) return;
+          if (autoLeft > 0) { autoLeft--; setTimeout(appendMore, 250); return; }
+          obs.disconnect();
+          document.getElementById('showmore').style.display = '';
+        });
+        obs.observe(document.getElementById('sentinel'));
+        document.getElementById('showmore').addEventListener('click', function () {
+          window.__clicks++;
+          setTimeout(appendMore, 250);
+        });
+      } else if ('${mode}' === 'button') {
+        document.getElementById('showmore').addEventListener('click', function () {
+          window.__clicks++;
+          setTimeout(appendMore, 250);
+        });
+      } else {
+        // Load more a moment after the bottom comes into view, the way a real
+        // lazy list does - never instantly, so the crawl has to wait for it.
+        new IntersectionObserver(function (entries) {
+          if (entries.some(e => e.isIntersecting)) setTimeout(appendMore, 250);
+        }).observe(document.getElementById('sentinel'));
+      }
     <\/script>
   </body></html>`;
 }
