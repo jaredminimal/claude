@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.14.0
+// @version        9.14.1
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -487,7 +487,7 @@
                         <option value="365">Last year</option>
                     </select>
                     <div class="sec">Step 4: Speed &amp; Limits</div>
-                    <label class="fl">Delay between pages: <span id="asl-dl">1.5</span>s</label>
+                    <label class="fl">Pause between loads: <span id="asl-dl">1.5</span>s</label>
                     <input type="range" id="asl-spd" min="1" max="20" value="1.5" step="0.5">
                     <label class="fl">How many loads to crawl</label>
                     <input type="number" id="asl-mp" min="1" max="5000" value="500">

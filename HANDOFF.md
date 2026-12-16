@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.14.0**, working tree clean and pushed.
+script version **9.14.1**, working tree clean and pushed.
 
 ---
 
