@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.13.0
+// @version        9.14.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -957,35 +957,80 @@
     }
 
     // The same list loads two different ways: sometimes more people appear on
-    // their own at the bottom, sometimes a "Show more" button has to be
-    // pressed. Find that button, when it is there, without ever pressing one
-    // that belongs to a profile card ("show more writings" and the like).
+    // their own at the bottom, sometimes a "Show more" has to be pressed. It
+    // is found by its TEXT, whatever element carries it - a button, a link or
+    // a bare div - because the first version only looked at buttons and links
+    // and there is no telling from here which FetLife used. Never one inside a
+    // profile card ("show more writings"), never one that is not on screen.
     function showMoreButton() {
         const wanted = ['show more', 'load more', 'show more results', 'see more'];
-        for (const el of document.querySelectorAll('button, a, [role="button"]')) {
-            if (el.closest('[data-member-card]')) continue;
-            const t = (el.textContent || '').trim().toLowerCase();
-            if (!wanted.includes(t)) continue;
-            if (el.offsetParent === null) continue;      // not on screen
-            return el;
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let found = null;
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const v = n.nodeValue;
+            if (!v || v.length > 40) continue;
+            if (!wanted.includes(v.trim().toLowerCase())) continue;
+            let el = n.parentElement;
+            if (!el || el.closest('[data-member-card]') || el.closest('#asl')) continue;
+            if (!el.getClientRects().length) continue;          // not on screen
+            const clickable = el.closest('button, a, [role="button"]');
+            found = clickable || el;                              // keep the last: the bottom one
         }
-        return null;
+        return found;
+    }
+
+    // Everything that might be the thing that scrolls: the page itself, and
+    // any scrolling box the list sits inside. Scrolling only the window does
+    // nothing at all on a layout whose list scrolls in its own container.
+    function scrollTargets() {
+        const out = [document.scrollingElement || document.documentElement];
+        const cards = memberCards();
+        let el = cards.length ? cards[cards.length - 1].parentElement : null;
+        while (el && el !== document.body && el !== document.documentElement) {
+            const oy = getComputedStyle(el).overflowY;
+            if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 20) out.push(el);
+            el = el.parentElement;
+        }
+        return out;
+    }
+
+    // 'instant' matters: a site with smooth scrolling animates a plain
+    // scrollTo, and stepping away and back every half second would keep
+    // interrupting the animation so the bottom is never reached.
+    function jumpTo(target, top) {
+        try { target.scrollTo({ top: top, behavior: 'instant' }); }
+        catch (e) { target.scrollTop = top; }
     }
 
     // FetLife's kinksters pages stopped paging and now load more as you reach
     // the bottom (2026-12). There is no second page to navigate to there, so
-    // growing this one IS the crawl. Returns how many cards appeared.
-    async function growPage(waitMs) {
-        const before = memberCards().length;
+    // growing this one IS the crawl. "Grew" means a person appeared who has
+    // not been harvested - counted by NAME, not by how many cards there are,
+    // so a list that drops old cards as it adds new ones still counts.
+    // Returns how many appeared, and a plain account of what was tried, which
+    // the halt message prints when nothing worked.
+    async function growPage(waitMs, taken) {
+        const unseen = () => {
+            let n = 0;
+            for (const c of memberCards()) if (!taken.has(c.getAttribute('data-member-card'))) n++;
+            return n;
+        };
         const deadline = Date.now() + waitMs;
         let pressed = false;
+        let targets = scrollTargets();
         while (Date.now() < deadline) {
             // Most lazy lists watch a marker near the bottom and load when it
             // ENTERS the viewport. Scrolling down and staying there fires that
             // once and never again, so step away and come back each time.
-            window.scrollBy(0, -600);
+            targets = scrollTargets();
+            for (const t of targets) jumpTo(t, Math.max(0, t.scrollTop - 600));
             await sleep(150);
-            window.scrollTo(0, document.documentElement.scrollHeight);
+            for (const t of targets) jumpTo(t, t.scrollHeight);
+            const cards = memberCards();
+            if (cards.length) {
+                try { cards[cards.length - 1].scrollIntoView({ block: 'start', behavior: 'instant' }); } catch (e) {}
+                for (const t of targets) jumpTo(t, t.scrollHeight);
+            }
             // And when the list wants a button instead, press it - ONCE.
             // One press is one batch, so the delay setting still means
             // something; pressing again while the first is still loading is a
@@ -996,10 +1041,17 @@
                 if (more) { more.click(); pressed = true; }
             }
             await sleep(450);
-            const now = memberCards().length;
-            if (now > before) return now - before;
+            const added = unseen();
+            if (added) return { added, note: '' };
         }
-        return 0;
+        const page = targets[0];
+        const note = 'the page was scrolled to ' + Math.round(page.scrollTop) + ' of ' +
+            Math.max(0, page.scrollHeight - page.clientHeight) +
+            (targets.length > 1 ? ' (and ' + (targets.length - 1) + ' inner scrolling area)' : '') +
+            ', ' + (pressed ? 'a Show more was pressed' : 'no Show more was found') +
+            ', ' + memberCards().length + ' profiles on the page, waited ' +
+            Math.round(waitMs / 1000) + 's';
+        return { added: 0, note };
     }
 
     function scrapCurrentPageAndContinue() {
@@ -1019,7 +1071,8 @@
     // never navigates; a page that does not is crawled by turning to the next
     // one, which is how this always worked.
     async function runCrawl() {
-        let harvested = 0;     // cards already taken from the page on screen
+        const taken = new Set();   // nicknames already harvested from this page
+        let firstBatch = true;     // the batch the page arrived with
         const known = {
             existing: await dbGetNicknames(),
             seen: await dbGetSeenNicknames(),
@@ -1036,24 +1089,28 @@
                 return;
             }
 
-            const fresh = all.slice(harvested);
-            harvested = all.length;
+            const fresh = all.filter(c => !taken.has(c.getAttribute('data-member-card')));
+            for (const c of fresh) taken.add(c.getAttribute('data-member-card'));
 
             if (fresh.length) {
                 const { profiles } = await harvestCards(fresh, s, known);
-                // Two identical batches running means nothing is advancing.
-                const fp = pageFingerprint(profiles);
-                if (s.lastFingerprint && s.lastFingerprint === fp) {
-                    haltCrawl(s,
-                        'Stopped on page ' + pageNum + ': FetLife served the same ' +
-                        profiles.length + ' people again, so its page links are not ' +
-                        'advancing. The address was ' + window.location.href);
-                    return;
+                if (firstBatch) {
+                    firstBatch = false;
+                    // The people a page ARRIVES with are what a page turn is
+                    // judged by. The same ones again means nothing advanced.
+                    const fp = pageFingerprint(profiles);
+                    if (s.lastFingerprint && s.lastFingerprint === fp) {
+                        haltCrawl(s,
+                            'Stopped: could not get more people to load. Scrolling added nothing (' +
+                            (s.growNote || 'no details') + '), and turning the page served the same ' +
+                            profiles.length + ' people again. The address was ' + window.location.href);
+                        return;
+                    }
+                    // Different people after a page turn: this list really
+                    // does page, so it never needs asking to grow again.
+                    if (s.lastFingerprint && s.lastFingerprint !== fp) s.paged = true;
+                    s.lastFingerprint = fp;
                 }
-                // Different people after a page turn: this list really does
-                // page, so it never needs asking to grow again.
-                if (s.lastFingerprint && s.lastFingerprint !== fp) s.paged = true;
-                s.lastFingerprint = fp;
                 s.loads = (s.loads || 0) + 1;
                 saveState(s);
 
@@ -1061,7 +1118,7 @@
                 const prog = getProgress();
                 prog.lastPageCrawled = pageNum;
                 saveProgress(prog);
-                updateCrawlBanner(s, totalCount, pageNum, all.length);
+                updateCrawlBanner(s, totalCount, pageNum, taken.size);
                 console.log('[ASL] Load', s.loads, ':', fresh.length, 'cards,',
                             totalCount, 'total matches,', s.scanned, 'scanned.');
 
@@ -1072,10 +1129,11 @@
             }
 
             // Ask the page for more before giving up on it. Once a list has
-            // been seen to page, stop asking - and probe briefly until it has
-            // been seen to grow, so a paging crawl is not slowed by the question.
-            const added = (s.paged && !s.grew) ? 0 : await growPage(s.grew ? 8000 : 4000);
-            if (added) {
+            // been seen to page, stop asking, so a paging crawl pays for the
+            // question exactly once.
+            const grown = (s.paged && !s.grew) ? { added: 0, note: '' }
+                                               : await growPage(12000, taken);
+            if (grown.added) {
                 // Proven: this page grows. From here on, a page that stops
                 // growing is the end of the list, not a page to turn.
                 s.grew = true;
@@ -1089,7 +1147,9 @@
                 await finishCrawl(s, pageNum);
                 return;
             }
-            // It never grew, so it is a list that pages. Turn to the next one.
+            // It never grew, so try it as a list that pages - and remember
+            // what the scrolling saw, in case the page turn fails as well.
+            s.growNote = grown.note;
             const nextURL = nextPageHref(pageNum + 1) ||
                             (s.baseURL + '?page=' + (pageNum + 1));
             s.currentPage = pageNum + 1;

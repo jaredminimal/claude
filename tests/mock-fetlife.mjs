@@ -147,16 +147,20 @@ export function infiniteKinkstersPage(mode = 'scroll') {
     nick: p.nick, age: p.age, gender: p.gender, role: p.role, city: p.city,
     pic: picUrl(p, 160),
   }));
-  return `<!doctype html><html><head><title>Kinksters</title></head><body>
+  const boxed = mode === 'container';
+  return `<!doctype html><html><head><title>Kinksters</title></head>
+    <body${boxed ? ' style="margin:0;overflow:hidden"' : ''}>
     <header><img src="${HEADER_PIC}" alt="you"></header>
+    ${boxed ? '<div id="scroller" style="height:80vh;overflow-y:auto">' : ''}
     <main id="list">${PROFILES.slice(0, SCROLL_BATCH).map(cardHtml).join('\n')}</main>
     <div style="height:1200px"></div>
     <div id="sentinel" style="height:40px">${mode === 'button' ? '' : 'loading more...'}</div>
-    ${mode === 'button' ? '<button id="showmore">Show more</button>' : ''}
+    ${mode === 'button' ? '<div id="showmore" style="border:1px solid #444;padding:10px;text-align:center"><span>Show more</span></div>' : ''}
     ${mode === 'mixed' ? '<button id="showmore" style="display:none">Show more</button>' : ''}
     <div data-member-card="decoy-card-control" style="display:none">
       <button>Show more</button>
     </div>
+    ${boxed ? '</div>' : ''}
     <script>
       window.__ALL = ${JSON.stringify(data)};
       window.__shown = ${SCROLL_BATCH};

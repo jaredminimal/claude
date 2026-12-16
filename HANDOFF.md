@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.13.0**, working tree clean and pushed.
+script version **9.14.0**, working tree clean and pushed.
 
 ---
 
@@ -470,6 +470,38 @@ that turns into a button part-way**, which is what the live page does.
 at ~10,000. If it does, no crawler beats it on one page - the answer is
 narrower lists (a city's kinksters page rather than a state's), which the
 crawl already supports, since it starts from whatever page you are on.
+
+### 7.12 v9.13 did not grow the LIVE page (2026-12-16) - unresolved
+
+Jared's screenshot of v9.13 on the real site: "Stopped on page 1: FetLife
+served the same 20 people again", address with no `?page=`, and "nothing
+scrolled". Reading it: `growPage` got no new cards in its 4s probe, the crawl
+fell back to `?page=2`, FetLife served the same list, the guard halted. So the
+scrolling did not trigger FetLife's loader, **and the cause is not known** -
+the mock grew fine. v9.14.0 widens every guess at once and makes the failure
+report itself:
+
+- `scrollTargets()` scrolls the page AND any scrolling box the list sits in
+  (window-only scrolling does nothing on a boxed list, which looks exactly
+  like "I press Start and nothing happens").
+- `jumpTo` scrolls with `behavior: 'instant'`; under CSS smooth scrolling the
+  step-away-and-back was interrupting its own animation.
+- The last card is `scrollIntoView`'d as well.
+- `showMoreButton()` finds the control by its TEXT NODE, whatever element
+  carries it (the first version only looked at `button, a, [role=button]`).
+- Growth is counted by unharvested NICKNAME (`taken`), not card count, so a
+  list that drops old cards as it adds new ones still counts.
+- The probe is 12s, paid once on a list that pages.
+- When nothing works, the halt message carries `s.growNote`: where the page
+  was scrolled to out of how far it could go, whether a Show more was found
+  or pressed, and how many profiles were on the page. **That line in a
+  screenshot is the debugging channel - ask for it.**
+
+Test honesty fix found on the way: `pagination.test.mjs` shared one browser
+context, so every "everyone was stored" check after the first scroll mode
+passed on profiles an earlier crawl had saved. Each crawl gets a fresh context
+now, and with window-only scrolling restored the container case fails at
+"8 of 24 stored".
 
 ### 7.6 The strategic question, answered 2026-09-20
 

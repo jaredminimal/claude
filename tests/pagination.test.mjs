@@ -39,6 +39,10 @@ function findChromium() {
   throw new Error('no chromium under ' + root);
 }
 const browser = await chromium.launch({ executablePath: findChromium() });
+// Every crawl gets its OWN browser context, and so its own empty database.
+// Sharing one made every later "everyone was stored" check pass on the
+// profiles an earlier crawl had already saved.
+async function freshContext() {
 const ctx = await browser.newContext();
 await ctx.route('**://*fetlife.com/**', async route => {
   const u = new URL(route.request().url());
@@ -49,7 +53,7 @@ await ctx.route('**://*fetlife.com/**', async route => {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed' };
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container' };
     if (shapes[MODE])
       return route.fulfill({ status:200, contentType:'text/html',
         body:M.infiniteKinkstersPage(shapes[MODE]) });
@@ -60,8 +64,11 @@ await ctx.route('**://*fetlife.com/**', async route => {
   return route.fulfill({ status:200, contentType:'text/html', body:'<html><body>ok</body></html>' });
 });
 await ctx.addInitScript({ content: WRAPPED });
+return ctx;
+}
 async function crawl(mode, loads) {
   MODE = mode; served = [];
+  const ctx = await freshContext();
   const page = await ctx.newPage();
   await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
   await page.waitForSelector('#asl-btn', { timeout: 15000 });
@@ -77,7 +84,7 @@ async function crawl(mode, loads) {
     document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
   });
   await page.evaluate(() => document.getElementById('asl-go').click());
-  const until = Date.now() + 60000;
+  const until = Date.now() + 120000;
   let state = null;
   while (Date.now() < until) {
     state = await page.evaluate(() => {
@@ -96,6 +103,7 @@ async function crawl(mode, loads) {
   }).catch(() => -1);
   const clicks = await page.evaluate(() => window.__clicks || 0).catch(() => 0);
   await page.close();
+  await ctx.close();
   return { ...state, served: served.slice(), stored, clicks };
 }
 
@@ -109,6 +117,12 @@ ok('and the banner says why, naming the address',
    /served the same \d+ people again/.test(broken.banner) &&
    broken.banner.includes('fetlife.com'), broken.banner.slice(0, 160));
 ok('the message is on the Search tab too', /served the same/.test(broken.status));
+// When nothing works the message has to carry what was tried, because a
+// screenshot of it is the only debugging channel there is.
+ok('and it says what the scrolling saw, so a screenshot is enough to debug from',
+   /Scrolling added nothing \(the page was scrolled to \d+ of \d+/.test(broken.banner) &&
+   /no Show more was found/.test(broken.banner) && /\d+ profiles on the page/.test(broken.banner),
+   broken.banner.slice(0, 220));
 
 // And the guard must not fire on a site that paginates properly.
 const working = await crawl('working');
@@ -158,6 +172,14 @@ ok('still without navigating', mixed.served.length === 1,
    'requested the page ' + mixed.served.length + ' times');
 ok('and it finishes cleanly',
    !mixed.active && /Done!/.test(mixed.status), mixed.status.slice(0, 120));
+
+// A list that scrolls inside its own box. Scrolling the window does nothing
+// at all there, which looks exactly like "I press Start and nothing happens".
+const boxed = await crawl('container', 10);
+ok('a list that scrolls inside its own container is crawled too',
+   boxed.stored === M.PROFILES.length, boxed.stored + ' of ' + M.PROFILES.length + ' stored');
+ok('without navigating', boxed.served.length === 1,
+   'requested the page ' + boxed.served.length + ' times');
 
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));
