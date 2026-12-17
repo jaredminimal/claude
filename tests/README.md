@@ -23,6 +23,11 @@ renamed the tests fail loudly instead of quietly testing nothing.
   opens, the places in order of distance from Phoenix, and result numbers. Its
   profile, inbox and conversation pages are GUESSES at FetLife's markup: it
   proves the script's rules, not that FetLife looks like that.
+- **`brake.test.mjs`** - what the script will not send: nothing during a
+  lockout or the rest after it, no more than the hourly ceiling, photos for one
+  visible tab only. Counts requests at the network. `ASL_SCRIPT=<path>` runs
+  it against another copy of the script, which is how it was shown to fail on
+  the version before the brake.
 
 ## What the browser suite actually exercises
 

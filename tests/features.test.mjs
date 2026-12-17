@@ -29,7 +29,7 @@ window.GM_xmlhttpRequest = function(opts){
   }).catch(e => opts.onerror && opts.onerror(e));
 };
 window.unsafeWindow = window;
-try { localStorage.setItem('asl_test_hooks', JSON.stringify({ fullBatch: 8 })); } catch (e) {}`;
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({ fullBatch: 8, gapFloorMs: 0, hourCap: 1000000, dayCap: 1000000, photoIdleMs: 300 })); } catch (e) {}`;
 const WRAPPED = SHIMS + `
 (function(){ function go(){ ${SCRIPT} }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
@@ -78,7 +78,13 @@ async function openPanel() {
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto('https://fetlife.com/p/united-states/arizona/ajo/kinksters');
   await page.waitForSelector('#asl-btn', { timeout: 15000 });
-  await page.evaluate(() => document.getElementById('asl').classList.add('open'));
+  await page.evaluate(() => {
+    document.getElementById('asl').classList.add('open');
+    // The Settings default is now 5 to 9 seconds a request. At that pace the
+    // photo fetching for the four people without one is still going when the
+    // re-check below starts counting, so it is given a test's pace here.
+    for (const id of ['asl-act-min', 'asl-act-max']) document.getElementById(id).value = '0.3';
+  });
   return { ctx, page, dialogs, errors };
 }
 async function showTab(page, name) {

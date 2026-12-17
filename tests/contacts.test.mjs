@@ -32,7 +32,7 @@ window.GM_xmlhttpRequest = function(opts){
   }).catch(e => opts.onerror && opts.onerror(e));
 };
 window.unsafeWindow = window;
-try { localStorage.setItem('asl_test_hooks', JSON.stringify({ watchMs: 250, watchGiveUpMs: 1200, watchClickMs: 250 })); } catch (e) {}`;
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({ watchMs: 250, watchGiveUpMs: 1200, watchClickMs: 250, gapFloorMs: 0, hourCap: 1000000, dayCap: 1000000, photoIdleMs: 300 })); } catch (e) {}`;
 const WRAPPED = SHIMS + `
 (function(){ function go(){ ${SCRIPT} }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();

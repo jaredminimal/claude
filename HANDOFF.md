@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.20.0**, working tree clean and pushed.
+script version **9.21.0**, working tree clean and pushed.
 
 ---
 
@@ -817,6 +817,89 @@ search number, then time found, then nickname) and each card shows `#N`.
 "Newest first" is exactly that order reversed. Derived on every draw, never
 stored, so it is the same under every filter and on both tabs; it shifts only
 when people are removed from the library. Also the last CSV column.
+
+### 7.20 SEVENTH LOCKOUT, and the brake (v9.21.0, 2026-12-17)
+
+**READ THIS BEFORE CHANGING ANYTHING THAT SENDS A REQUEST.**
+
+On 2026-12-17 at 9:32am the user sent a screenshot of FetLife's lockout page:
+"about 16 hours (7th lockout)". The day before it had been the 3rd, at about an
+hour. So four more inside roughly 24 hours - 2, 4, 8, 16 hours, each twice the
+last - with only about nine hours of unlocked time between them in total. The
+next is presumably 32 hours, and nobody knows where it ends. The user had also
+just asked whether to "push the tempo" on activity checks; what they were
+running between lockouts is not known (asked, see the chat).
+
+Three defects in the script were found by reading it, each of which sends
+requests nobody asked for, and the first was reproduced:
+
+1. **It sent a request from the lockout page itself.** `lockoutDetected` was
+   an in-memory flag, so it was false again on every page load. The lockout
+   page draws the panel, the panel draws cards, a card with no photo queues a
+   photo job, and the photo worker asked FetLife for `/NICK/activity` - one
+   request per load of the lockout page, under a message reading "Nothing more
+   will be sent". `tests/brake.test.mjs` run with `ASL_SCRIPT` pointed at
+   9.20.0 shows it: `NOTHING is sent from the lockout page ... [/person11/activity]`.
+2. **It started again by itself the moment a lockout ended.** Nothing held
+   the photo worker back once pages loaded normally, in every FetLife tab at
+   once, each tab with its own pacer (`nextSlot` was per tab), panel open or
+   shut. And every card whose activity date was over 14 days old was
+   re-fetched just for being drawn, up to two requests a card.
+3. **The guard on a human start was a question.** `okAfterLockout` asked
+   "Start anyway?", for three hours, counted from the last time the lockout
+   page was LOOKED at - so after a 16-hour lockout it would not even ask.
+
+Whether these caused lockouts 4 to 7 is NOT proven. They are what the script
+did wrong; the user's own runs may have been enough on their own. Do not tell
+the user the cause is found.
+
+**The brake**, all in `gmRequest` and its helpers, so no caller can skip it:
+
+- **A hold** (`asl_hold`: `{n, lengthMs, endsAt, until, released}`).
+  `noteLockout` reads the lockout page's own words - which lockout, how long,
+  when it ends - from the page (`standDownForLockout`) or from an answer
+  (`isLockedOut`). FetLife prints the end date in UTC; "in about 4 hours" is
+  what agrees with the user's clock, and the printed date is used only when it
+  agrees with that. While `now < endsAt` nothing is sent and nothing overrides
+  it. After that the tool RESTS until `until = endsAt + max(12h, the lockout's
+  own length)`. During either, `gmRequest` does not send and answers
+  `{held: true, finalUrl: '/locked'}` so every caller stops as for a real
+  lockout; `okAfterLockout` refuses in words (no "anyway"); a search or a
+  place queue left active is deactivated instead of resumed; the photo queue is
+  emptied. Settings > "End the rest early" is the one deliberate way out, and
+  only once FetLife's own lockout is over.
+- **A ledger** (`asl_req_ledger`: ten-minute slices for three days, `[script,
+  crawl, page]`) that outlives page loads and is shared by tabs. `script` is
+  what `gmRequest` sent, `crawl` is what the page sent while a search was
+  scrolling it, `page` is what FetLife's pages sent on their own (not counted
+  against the ceilings - a page that polls would starve the tool).
+- **Ceilings**: `HOUR_CAP` 150 and `DAY_CAP` 1,000 on script + crawl. Over
+  either, `gmRequest` waits (re-asking each minute) and the crawl loop sits
+  still, saying "Resting until about ...". These numbers are GUESSES: where a
+  person using the site heavily might land. Nobody outside FetLife knows the
+  limit. They are constants, not settings, on purpose.
+- **One pace for every tab** (`reserveSlot`, `asl_next_slot`), never faster
+  than `GAP_FLOOR_MS` 4s whatever the Settings boxes say; their defaults went
+  from 3-6s to 5-9s.
+- **Photos only for one tab somebody is looking at** (`panelOpen()`, not
+  hidden, `photoLease()`), and only for a MISSING photo - never for a stale
+  date.
+- `asl_lockouts` keeps each lockout once, with how many requests the ledger
+  showed in the hour and the day before it. **That is the measurement that
+  has been missing all along**: after the next lockout, if there is one,
+  Settings and "Copy this list" say how much had been sent.
+
+Tested: `tests/brake.test.mjs`, 29 checks, every one counting requests at the
+network rather than reading a screen. On mocks; nothing here has run live.
+
+**What was said to the user, and should keep being said:** FetLife's security
+system is flagging this tool. Seven lockouts is the site saying so. The brake
+makes the tool slower and makes it stop; it does not make it safe, and no
+setting is known to be safe. The account may be closed outright. If speed is
+asked for again, the answer is no until the ledger has shown a long clean run.
+Do not build anything whose purpose is to make the requests harder for FetLife
+to recognise - that is a different thing from sending fewer of them, and it is
+not something to help with.
 
 ---
 

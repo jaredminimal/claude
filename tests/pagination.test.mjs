@@ -18,7 +18,7 @@ window.GM_xmlhttpRequest = function(opts){
   }).catch(e => opts.onerror && opts.onerror(e));
 };
 window.unsafeWindow = window;
-try { localStorage.setItem('asl_test_hooks', JSON.stringify({growWaits:[2500,3000,3500],coolMs:1500,placePauseMs:500,nudgeMs:600,delayMs:1000,fullBatch:8,restEvery:1000})); } catch (e) {}`;
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({growWaits:[2500,3000,3500],coolMs:1500,placePauseMs:500,nudgeMs:600,delayMs:1000,fullBatch:8,restEvery:1000,gapFloorMs:0,hourCap:1000000,dayCap:1000000,photoIdleMs:300})); } catch (e) {}`;
 const WRAPPED = SHIMS + `
 (function(){ function go(){ ${SCRIPT} }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
@@ -495,7 +495,7 @@ async function runPlaces(names) {
   // towns have no distance from Phoenix, so they come after the real one, in
   // the order given.
   const r = await runPlaces(['Aguila', 'Lockedtown', 'Aftertown']);
-  ok('a lockout page stops the whole run', r.q && !r.q.active && /locked the account out/.test(r.st.banner || ''),
+  ok('a lockout page stops the whole run', r.q && !r.q.active && /locked this account out .*Nothing is being sent/.test(r.st.banner || ''),
      (r.st.banner || '').slice(0, 120));
   ok('and nothing is asked for after it', r.paths.join(',') === 'aguila,lockedtown', r.paths.join(','));
   ok('and the lockout is remembered, so the next start asks first', !!r.locked, String(r.locked));

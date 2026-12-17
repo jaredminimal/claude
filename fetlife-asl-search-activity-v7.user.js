@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.20.0
+// @version        9.21.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -56,6 +56,28 @@
     // How often the list may be prodded for more while waiting for it.
     const NUDGE_MS = TEST_HOOKS.nudgeMs || 4000;
     const LOCKOUT_KEY = 'asl_last_lockout';
+    // THE BRAKE (2026-12-17, after the seventh lockout - four of them inside a
+    // day, each twice as long as the one before). Three things nothing here
+    // may get round: a lockout and the rest after it, a ceiling on what is
+    // sent in an hour and in a day, and one pace shared by every tab.
+    const HOLD_KEY = 'asl_hold';
+    const LOCKOUTS_KEY = 'asl_lockouts';
+    const LEDGER_KEY = 'asl_req_ledger';
+    const SLOT_KEY = 'asl_next_slot';
+    const PHOTO_LEASE_KEY = 'asl_photo_lease';
+    const HOUR_MS = TEST_HOOKS.hourMs || 3600000;
+    const DAY_MS = TEST_HOOKS.dayMs || 86400000;
+    const SLICE_MS = TEST_HOOKS.sliceMs || 600000;
+    // Nobody outside FetLife knows its limit. These are set where a person
+    // using the site heavily might land, not where a crawler would like to be.
+    const HOUR_CAP = TEST_HOOKS.hourCap || 150;
+    const DAY_CAP = TEST_HOOKS.dayCap || 1000;
+    // The least time between two requests, whatever the Settings boxes say.
+    const GAP_FLOOR_MS = TEST_HOOKS.gapFloorMs != null ? TEST_HOOKS.gapFloorMs : 4000;
+    // After a lockout ends, nothing is sent for at least this long - or for as
+    // long as the lockout itself lasted, whichever is more.
+    const QUIET_MIN_MS = TEST_HOOKS.quietMinMs != null ? TEST_HOOKS.quietMinMs : 12 * 3600000;
+    const TAB_ID = Math.random().toString(36).slice(2);
     // How many people FetLife hands over at a time.
     const FULL_BATCH = TEST_HOOKS.fullBatch || 20;
 
@@ -621,7 +643,7 @@
                     <div class="sec">Step 4: Speed &amp; Limits</div>
                     <label class="fl">Pause between loads: <span id="asl-dl">4</span>s</label>
                     <input type="range" id="asl-spd" min="3" max="20" value="4" step="0.5">
-                    <p style="font-size:11px;color:#c66;margin:-4px 0 8px">2.5s got the account locked out after about 4,700 people (16 Dec 2026). The search also rests 90s after every 40 loads. Slower is safer; nobody outside FetLife knows the real limit.</p>
+                    <p style="font-size:11px;color:#c66;margin:-4px 0 8px">FetLife has locked this account out seven times (to 17 Dec 2026), the last four inside a day. The tool now stops itself at ${HOUR_CAP} requests an hour and ${DAY_CAP} a day and rests after any lockout. Slower is safer; nobody outside FetLife knows the real limit.</p>
                     <label class="fl">How many loads to crawl</label>
                     <input type="number" id="asl-mp" min="1" max="5000" value="500">
                     <p style="font-size:11px;color:#999;margin:-6px 0 6px">FetLife loads more people as you scroll. One load is roughly 20 profiles, so 50 loads is about 1,000 people. The page keeps everything on screen, so very large numbers make the tab slow.</p>
@@ -709,12 +731,12 @@
                     </div>
                     <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
                         <label class="fl" style="margin:0;white-space:nowrap">Delay</label>
-                        <input type="number" id="asl-act-min" min="1" max="60" step="0.5" value="3" style="width:60px;margin:0">
+                        <input type="number" id="asl-act-min" min="4" max="60" step="0.5" value="5" style="width:60px;margin:0">
                         <label class="fl" style="margin:0;white-space:nowrap">to</label>
-                        <input type="number" id="asl-act-max" min="1" max="120" step="0.5" value="6" style="width:60px;margin:0">
+                        <input type="number" id="asl-act-max" min="5" max="120" step="0.5" value="9" style="width:60px;margin:0">
                         <label class="fl" style="margin:0;white-space:nowrap">sec / request</label>
                     </div>
-                    <p style="font-size:11px;color:#c66;margin:2px 0 6px">Going below ~3s risks a FetLife lockout. A profile costs one request, or two when its photo has to be fetched from the profile page.</p>
+                    <p style="font-size:11px;color:#c66;margin:2px 0 6px">The tool never sends faster than one request every 4 seconds, whatever is typed here. A profile costs one request, or two when its photo has to be fetched from the profile page.</p>
                     <div class="sec">Back up and restore</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">Everything lives in this browser on this computer. A backup file is how it survives a new computer or a cleared browser. Restoring only adds what is missing; it never changes or removes what is already here.</p>
                     <label class="fl" style="margin:0 0 4px;text-transform:none;letter-spacing:0;font-size:12px;color:#999;font-weight:400"><input type="checkbox" id="asl-backup-pics" checked> Include photos (a much bigger file)</label>
@@ -727,6 +749,10 @@
                     <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
+                    <div class="sec">Requests, lockouts and rests</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">This tool counts everything it sends to FetLife and stops by itself at ${HOUR_CAP} in an hour and ${DAY_CAP} in a day, then carries on when there is room. After a lockout it sends nothing until the lockout has ended and it has rested at least as long again.</p>
+                    <div id="asl-brake" style="font-size:12px;color:#9ab;white-space:pre-wrap"></div>
+                    <button class="asl-b" id="asl-brake-release" style="display:none;background:#853;color:#fff">End the rest early</button>
                     <div class="sec">Follows and messages</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">Nothing to click. When you follow someone or write to them on FetLife in this browser, their card here says so by itself. To bring in people you already follow or have written to, open your own Following list and your inbox once and scroll to the bottom of each. It only reads pages you open; it asks FetLife for nothing.</p>
                     <div id="asl-watch" style="font-size:12px;color:#9ab;white-space:pre-wrap"></div>
@@ -749,7 +775,7 @@
                 panel.querySelectorAll('.asl-tab').forEach(x => x.classList.remove('on'));
                 b.classList.add('on');
                 document.getElementById('asl-t-' + b.dataset.t).classList.add('on');
-                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); }
+                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); renderBrake(); }
             });
         });
 
@@ -786,8 +812,10 @@
         document.getElementById('asl-import-file').addEventListener('change', importCSVForDedup);
         document.getElementById('asl-clear').addEventListener('click', clearResults);
         document.getElementById('asl-shapes-copy').addEventListener('click', copyShapes);
+        document.getElementById('asl-brake-release').addEventListener('click', releaseHold);
         renderShapes();
         renderWatch();
+        renderBrake();
         // Explicitly true. This used to be wired straight to the function, so
         // the click event arrived as `refreshAvatars` and was truthy by
         // accident - which is why every run was quietly fetching photos too,
@@ -1157,6 +1185,7 @@
     function queueGo(q) {
         if (!q || !q.active) return;
         if (lockedOutPage()) { standDownForLockout(); return; }
+        if (holdNow()) { stopEverything(); setStatus(holdText(holdNow())); return; }
         const place = q.places[q.index];
         if (!place) { finishQueue(q); return; }
         const target = kinkstersUrl(place);
@@ -1335,6 +1364,7 @@
     function checkForOngoingSearch() {
         const s = getSavedState();
         if (!s || !s.active) return false;
+        if (holdNow()) { stopEverything(); setStatus(holdText(holdNow())); return false; }
 
         const loc = window.location.href;
         if (!loc.includes('/kinksters')) {
@@ -1666,6 +1696,21 @@
             s.requests = reqCarried + (reqTotal - reqStart);
 
             if (lockedOutPage()) { standDownForLockout(); return; }
+            if (holdNow()) {
+                const text = holdText(holdNow());
+                stopEverything();
+                endBanner(text, '#a33');
+                setStatus(text);
+                return;
+            }
+            // The hourly and daily ceilings. Scrolling is what makes the page
+            // ask FetLife for more, so the search sits still until there is room.
+            const budgetRest = budgetWaitMs();
+            if (budgetRest > 0) {
+                setBannerText(placePrefix(s) + budgetText(budgetRest));
+                await sleep(Math.min(budgetRest, TEST_HOOKS.budgetPollMs || 30000));
+                continue;
+            }
 
             // Hidden or covered: FetLife will not load more until it is seen.
             if (document.hidden) {
@@ -2223,9 +2268,177 @@
     let nextSlot = 0;
     function requestGap() {
         const el = id => (document.getElementById(id) || {}).value;
-        const min = (parseFloat(el('asl-act-min')) || 3) * 1000;
-        const max = (parseFloat(el('asl-act-max')) || 6) * 1000;
+        const min = Math.max(GAP_FLOOR_MS, (parseFloat(el('asl-act-min')) || 5) * 1000);
+        const max = (parseFloat(el('asl-act-max')) || 9) * 1000;
         return randomDelay(min, Math.max(max, min + 1));
+    }
+    // One pace for every tab. Each tab used to keep its own, so two FetLife
+    // tabs open meant twice the rate either setting said.
+    function reserveSlot() {
+        const now = Date.now();
+        let shared = parseInt(localStorage.getItem(SLOT_KEY) || '0', 10) || 0;
+        if (shared > now + 120000) shared = 0;          // a clock that jumped
+        const start = Math.max(now, nextSlot, shared);
+        nextSlot = start + requestGap();
+        try { localStorage.setItem(SLOT_KEY, String(nextSlot)); } catch (e) { /* full */ }
+        return start - now;
+    }
+
+    // ---- the ledger: what was sent, kept across page loads and tabs --------
+    // In slices of ten minutes, for three days. [script, crawl, page]: what
+    // this script sent itself, what the page sent while a search was scrolling
+    // it, and what the page sent on its own (which is not this tool's doing
+    // and does not count against the ceilings).
+    function readLedger() {
+        const l = readJson(LEDGER_KEY, {});
+        return l && typeof l === 'object' ? l : {};
+    }
+    function ledgerAdd(kind, n) {
+        const now = Date.now();
+        const l = readLedger();
+        const k = Math.floor(now / SLICE_MS);
+        const cell = Array.isArray(l[k]) ? l[k] : [0, 0, 0];
+        cell[kind === 'script' ? 0 : kind === 'crawl' ? 1 : 2] += (n || 1);
+        l[k] = cell;
+        const oldest = Math.floor((now - 3 * DAY_MS) / SLICE_MS);
+        for (const key of Object.keys(l)) if (+key < oldest) delete l[key];
+        writeJson(LEDGER_KEY, l);
+    }
+    // Requests in the last `ms`. The slice the window starts in is counted
+    // whole, so this errs toward counting more, never fewer.
+    function ledgerCount(ms, everything) {
+        const now = Date.now();
+        const from = Math.floor((now - ms) / SLICE_MS);
+        const l = readLedger();
+        let n = 0;
+        for (const key of Object.keys(l)) {
+            if (+key < from) continue;
+            const c = l[key] || [];
+            n += (c[0] || 0) + (c[1] || 0) + (everything ? (c[2] || 0) : 0);
+        }
+        return n;
+    }
+    // How long until another request fits under both ceilings; 0 when it does.
+    function budgetWaitMs() {
+        const now = Date.now();
+        const l = readLedger();
+        let wait = 0;
+        for (const [ms, cap] of [[HOUR_MS, HOUR_CAP], [DAY_MS, DAY_CAP]]) {
+            if (ledgerCount(ms) < cap) continue;
+            const from = Math.floor((now - ms) / SLICE_MS);
+            const live = Object.keys(l).map(Number).filter(k => k >= from && ((l[k][0] || 0) + (l[k][1] || 0)) > 0);
+            if (!live.length) continue;
+            // The oldest slice still counted leaves the window at this moment.
+            wait = Math.max(wait, (Math.min(...live) + 1) * SLICE_MS + ms - now);
+        }
+        return Math.max(0, wait);
+    }
+    const clock = t => new Date(t).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    function budgetText(wait) {
+        const hour = ledgerCount(HOUR_MS), day = ledgerCount(DAY_MS);
+        return 'Resting until about ' + clock(Date.now() + wait) + ': ' +
+            (day >= DAY_CAP ? day + ' requests in the last day, and ' + DAY_CAP + ' a day'
+                            : hour + ' requests in the last hour, and ' + HOUR_CAP + ' an hour') +
+            ' is the most this tool will send. It carries on by itself.';
+    }
+
+    // ---- lockouts, and the rest after one ---------------------------------
+    function getHold() { return readJson(HOLD_KEY, null); }
+    // Is sending forbidden right now? `locked` while FetLife's own lockout is
+    // still running (nothing overrides that); otherwise the rest after it.
+    function holdNow() {
+        const h = getHold();
+        if (!h || !h.until) return null;
+        const now = Date.now();
+        if (now < h.endsAt) return { locked: true, until: h.until, endsAt: h.endsAt, n: h.n };
+        if (now < h.until && !h.released) return { locked: false, until: h.until, endsAt: h.endsAt, n: h.n };
+        return null;
+    }
+    function holdText(h) {
+        const which = h.n ? 'lockout number ' + h.n : 'the lockout';
+        return h.locked
+            ? 'FetLife has locked this account out (' + which + '), until about ' + clock(h.endsAt) +
+              '. Nothing is being sent. After it ends this tool rests until about ' + clock(h.until) + ' before it will run again.'
+            : 'Resting after ' + which + ' until about ' + clock(h.until) + '. Nothing will be sent before then. ' +
+              'Starting again straight after a lockout is how four of them came inside one day, each twice as long as the last.';
+    }
+    // Read FetLife's lockout page - how long, which number, when it ends - and
+    // put the hold in force. Called for every sighting; the same lockout seen
+    // again only refines when it ends.
+    function noteLockout(text) {
+        const now = Date.now();
+        localStorage.setItem(LOCKOUT_KEY, String(now));
+        const t = String(text || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ');
+        const unit = u => /^min/i.test(u) ? 60000 : /^hour/i.test(u) ? 3600000 : /^day/i.test(u) ? 86400000 : 7 * 86400000;
+        const amount = v => /^an?$/i.test(v) ? 1 : parseFloat(v);
+        const span = '(?:about\\s+|over\\s+|almost\\s+)?(an?|[\\d.]+)\\s+(minute|hour|day|week)s?';
+        const len = t.match(new RegExp('length of lockout\\s*' + span, 'i'));
+        const ord = t.match(/\((\d+)(?:st|nd|rd|th) lockout\)/i);
+        const rel = t.match(new RegExp('lockout ends\\s*in\\s+' + span, 'i'));
+        const abs = t.match(/\(([A-Z][a-z]+ \d{1,2},? \d{4},? \d{1,2}:\d{2}\s*[ap]m)\)/i);
+        const lengthMs = len ? amount(len[1]) * unit(len[2]) : 0;
+        const n = ord ? parseInt(ord[1], 10) : 0;
+        // "in about 4 hours" is rounded, so allow half a unit past it. The
+        // printed date is used when it agrees: FetLife prints it in UTC, which
+        // is why it can look hours away from the "in about" beside it.
+        let endsAt = 0;
+        const relMs = rel ? amount(rel[1]) * unit(rel[2]) : 0;
+        if (abs) {
+            const stamp = abs[1].replace(/\s*([ap]m)$/i, ' $1');
+            const tries = [Date.parse(stamp + ' UTC'), Date.parse(stamp)].filter(x => !isNaN(x) && x > now);
+            const near = rel ? tries.filter(x => Math.abs(x - (now + relMs)) <= unit(rel[2])) : tries;
+            if (near.length) endsAt = Math.max(...near);
+        }
+        if (!endsAt && rel) endsAt = now + relMs + unit(rel[2]) / 2;
+        const prior = getHold();
+        const same = prior && ((n && prior.n === n) || (!n && now < prior.endsAt + 3600000));
+        if (!endsAt) endsAt = same && prior.endsAt > now ? prior.endsAt : now + (lengthMs || 3600000);
+        const until = endsAt + Math.max(QUIET_MIN_MS, lengthMs);
+        writeJson(HOLD_KEY, { n, lengthMs, endsAt, until, seenAt: now, released: same ? !!prior.released && now >= endsAt : false });
+        const all = readJson(LOCKOUTS_KEY, []);
+        const known = all.find(x => (n && x.n === n) || (!n && Math.abs(x.endsAt - endsAt) < 3600000));
+        if (known) { known.endsAt = endsAt; known.lastSeen = now; }
+        else all.push({ n, lengthMs, endsAt, firstSeen: now, lastSeen: now,
+                        hourBefore: ledgerCount(HOUR_MS), dayBefore: ledgerCount(DAY_MS) });
+        writeJson(LOCKOUTS_KEY, all.slice(-20));
+    }
+    // The one thing a person may do about the rest: end it early, once
+    // FetLife's own lockout is over. Deliberate, and in Settings, not a
+    // question asked on every start that gets answered without reading.
+    function releaseHold() {
+        const h = getHold();
+        const now = holdNow();
+        if (!h || !now) return;
+        if (now.locked) { alert('FetLife\'s lockout is still running. Nothing can end that early.'); return; }
+        if (!confirm('End the rest early?\n\nThe rest exists because starting again straight after a lockout has brought ' +
+                     'the next one within hours, and each is twice as long as the last. This tool will run again as soon as you press OK.')) return;
+        h.released = true;
+        writeJson(HOLD_KEY, h);
+        renderBrake();
+    }
+    function brakeLines() {
+        const lines = [];
+        lines.push('Sent to FetLife by this tool: ' + ledgerCount(HOUR_MS) + ' in the last hour (it stops at ' + HOUR_CAP +
+            '), ' + ledgerCount(DAY_MS) + ' in the last day (it stops at ' + DAY_CAP + ').');
+        const others = ledgerCount(DAY_MS, true) - ledgerCount(DAY_MS);
+        if (others) lines.push('FetLife\'s own pages sent ' + others + ' more in the last day while you browsed.');
+        const h = holdNow();
+        if (h) lines.push(holdText(h));
+        for (const x of readJson(LOCKOUTS_KEY, []).slice(-6)) {
+            lines.push('Lockout' + (x.n ? ' ' + x.n : '') + (x.lengthMs ? ', ' + Math.round(x.lengthMs / 360000) / 10 + ' hours' : '') +
+                ', first seen ' + clock(x.firstSeen) + '. This tool had sent ' + x.hourBefore + ' in the hour before it and ' +
+                x.dayBefore + ' in the day before.');
+        }
+        return lines;
+    }
+    function renderBrake() {
+        const box = document.getElementById('asl-brake');
+        if (!box) return;
+        const h = holdNow();
+        box.style.color = h ? '#d96' : '#9ab';
+        box.textContent = brakeLines().join('\n');
+        const btn = document.getElementById('asl-brake-release');
+        if (btn) btn.style.display = (h && !h.locked) ? 'block' : 'none';
     }
     // THE REQUEST METER. A "load" is this script's idea; a request is what
     // FetLife counts. Every request to fetlife.com is logged here - the page's
@@ -2352,6 +2565,8 @@
             lines.push('    example: ' + r.ex);
             lines.push('    ' + r.via + ', answer ' + (r.status || '?') + ', ' + r.bytes + ' bytes, seen on ' + r.on);
         }
+        lines.push('', 'Requests, lockouts and rests');
+        brakeLines().forEach(l => lines.push(l));
         lines.push('', 'Follows and messages');
         watchSummary(false).forEach(l => lines.push(l));
         return lines.join('\n');
@@ -2790,12 +3005,17 @@
     function watchRequests() {
         try {
             new PerformanceObserver(list => {
+                let seen = 0;
                 for (const e of list.getEntries()) {
                     if (e.initiatorType !== 'fetch' && e.initiatorType !== 'xmlhttprequest') continue;
                     if (!PACED_HOST.test(e.name || '')) continue;
                     noteRequest(e.responseStatus || 0);
                     noteShape(e);
+                    seen++;
                 }
+                // While a search is scrolling the page, what the page asks for
+                // is the search's doing.
+                if (seen) ledgerAdd(crawlRunning ? 'crawl' : 'page', seen);
             }).observe({ type: 'resource', buffered: false });
             window.addEventListener('pagehide', () => { if (shapesTimer) { clearTimeout(shapesTimer); saveShapes(); } });
         } catch (e) { console.warn('[ASL] request meter unavailable:', e); }
@@ -2809,37 +3029,68 @@
             [...document.querySelectorAll('h1, h2, h3')].slice(0, 6).map(h => h.textContent).join(' ');
         return /temporarily locked out/i.test(head);
     }
-    function standDownForLockout() {
-        localStorage.setItem(LOCKOUT_KEY, String(Date.now()));
+    // Stop every job this tab has, and leave nothing set to resume.
+    function stopEverything() {
         if (window._aslNavTimer) { clearTimeout(window._aslNavTimer); window._aslNavTimer = null; }
         activityCheckAbort = true;
+        photoQueue.length = 0;
+        photoQueued.clear();
         const s = getSavedState();
         if (s && s.active) { s.active = false; saveState(s); }
         const q = getQueue();
         if (q && q.active) { q.active = false; saveQueue(q); }
-        const msg = 'FetLife has locked the account out, so everything has been stopped. Nothing more ' +
-            'will be sent. Wait until the lockout ends before starting again, and go slower when you do.';
+    }
+    function standDownForLockout() {
+        // Only ever called with the lockout page on screen: read it.
+        if (lockedOutPage()) noteLockout(document.body ? (document.body.innerText || document.body.textContent) : '');
+        stopEverything();
+        const h = holdNow();
+        const msg = h ? holdText(h) : 'FetLife has locked the account out, so everything has been stopped. Nothing more will be sent.';
         endBanner(msg, '#a33');
         setStatus(msg);
+        renderBrake();
     }
-    // Asked before any search starts: was there a lockout a short while ago?
+    // Asked before anything starts. During a lockout, or the rest after one,
+    // the answer is no - said in words, not offered as a question. (It used to
+    // be "Start anyway?", only for three hours, counted from the last time the
+    // lockout page was LOOKED at rather than from when the lockout ended.)
     function okAfterLockout() {
-        const at = parseInt(localStorage.getItem(LOCKOUT_KEY) || '0', 10);
-        const mins = Math.round((Date.now() - at) / 60000);
-        if (!at || mins > 180) return true;
-        return confirm('FetLife locked this account out about ' + mins + ' minutes ago.\n\n' +
-            'Each lockout is longer than the last. Starting again too soon, or at the same pace, ' +
-            'risks another.\n\nStart anyway?');
+        const h = holdNow();
+        if (!h) return true;
+        const msg = holdText(h);
+        setStatus(msg);
+        alert(msg + (h.locked ? '' : '\n\nSettings has a button to end the rest early, if you decide to.'));
+        return false;
     }
 
+    // EVERY request this script sends to fetlife.com goes through here, and
+    // this is where the brake bites, so no caller can forget it:
+    //  - during a lockout or the rest after one, the request is NOT SENT and
+    //    is answered the way FetLife's lockout page would be, so every caller
+    //    stops exactly as it does for a real one;
+    //  - over the hourly or daily ceiling, it waits until it fits;
+    //  - otherwise it takes the next slot in the pace all tabs share.
     function gmRequest(opts) {
         if (!opts || !PACED_HOST.test(opts.url || '')) { GM_xmlhttpRequest(opts); return; }
-        noteRequest(0);
-        const now = Date.now();
-        const wait = Math.max(0, nextSlot - now);
-        nextSlot = Math.max(now, nextSlot) + requestGap();
-        if (wait) setTimeout(() => GM_xmlhttpRequest(opts), wait);
-        else GM_xmlhttpRequest(opts);
+        const refuse = () => setTimeout(() => {
+            if (opts.onload) opts.onload({ status: 0, responseText: '', finalUrl: 'https://fetlife.com/locked', held: true });
+        }, 0);
+        if (holdNow()) { refuse(); return; }
+        const rest = budgetWaitMs();
+        if (rest > 0) {
+            setStatus(budgetText(rest));
+            setTimeout(() => gmRequest(opts), Math.min(rest, TEST_HOOKS.budgetPollMs || 60000));
+            return;
+        }
+        const send = () => {
+            if (holdNow()) { refuse(); return; }      // a lockout seen while this one waited its turn
+            noteRequest(0);
+            ledgerAdd('script', 1);
+            GM_xmlhttpRequest(opts);
+        };
+        const wait = reserveSlot();
+        if (wait) setTimeout(send, wait);
+        else send();
     }
 
     function gmFetch(url, headers) {
@@ -2905,9 +3156,12 @@
     let lockoutDetected = false;
     function isLockedOut(resp) {
         if (!resp) return false;
-        if (resp.finalUrl && /\/locked\b/.test(resp.finalUrl)) return true;
+        if (resp.held) return true;       // never sent: the brake answered
         const t = resp.responseText || '';
-        return t.includes('Temporarily Locked Out') || t.includes("tripped our security system");
+        const locked = (resp.finalUrl && /\/locked\b/.test(resp.finalUrl)) ||
+            t.includes('Temporarily Locked Out') || t.includes("tripped our security system");
+        if (locked) noteLockout(t);
+        return !!locked;
     }
 
     // Debug helper: run aslDebugActivity('nickname') in the console to inspect
@@ -3460,6 +3714,9 @@
             await sleep(250);
         }
         if (activityCheckRunning) return;
+        // Every way into a check - a button, the end of a search, a retry -
+        // comes through here, so this is where a hold stops them all.
+        if (holdNow()) { setStatus(holdText(holdNow())); return; }
         const results = await dbGetAllResults();
         if (results.length === 0) {
             setStatus('No results to check activity for.');
@@ -4120,6 +4377,16 @@
     // A timeout of 0 is enough: the whole render is synchronous, so by the time
     // it fires every card is in the document.
     let photoKick = null;
+    const panelOpen = () => !!(uiPanel && uiPanel.isConnected && uiPanel.classList.contains('open'));
+    // One tab fetches photos at a time. The tab holding the lease keeps it
+    // fresh; another takes over when it has gone quiet for twenty seconds.
+    function photoLease() {
+        const now = Date.now();
+        const l = readJson(PHOTO_LEASE_KEY, null);
+        if (l && l.id !== TAB_ID && now - l.t < 20000) return false;
+        writeJson(PHOTO_LEASE_KEY, { id: TAB_ID, t: now });
+        return true;
+    }
     function kickPhotoWorker() {
         if (photoKick) return;
         photoKick = setTimeout(() => { photoKick = null; startPhotoWorker(); }, 0);
@@ -4185,8 +4452,8 @@
 
     function photoDelay() {
         const el = id => (document.getElementById(id) || {}).value;
-        const min = (parseFloat(el('asl-act-min')) || 3) * 1000;
-        const max = (parseFloat(el('asl-act-max')) || 6) * 1000;
+        const min = Math.max(GAP_FLOOR_MS, (parseFloat(el('asl-act-min')) || 5) * 1000);
+        const max = (parseFloat(el('asl-act-max')) || 9) * 1000;
         return randomDelay(min, Math.max(max, min + 1));
     }
 
@@ -4195,9 +4462,17 @@
         photoWorkerRunning = true;
         try {
             while (photoQueue.length && !lockoutDetected) {
+                // A lockout, or the rest after one: drop the lot. `lockoutDetected`
+                // above only lives as long as this page; the hold outlives it, so
+                // a reload during a lockout no longer sends one more request.
+                if (holdNow()) { photoQueue.length = 0; photoQueued.clear(); updatePhotoStatus(); break; }
                 // The activity check is the job the user actually asked for.
                 // Never make requests alongside it.
                 if (activityCheckRunning || crawlRunning) { updatePhotoStatus(); await sleep(5000); continue; }
+                // Photos are fetched for cards somebody is LOOKING at. Every
+                // FetLife tab used to fetch them, panel open or shut, visible
+                // or not - requests nobody asked for, from several tabs at once.
+                if (!panelOpen() || document.hidden || !photoLease()) { updatePhotoStatus(); await sleep(TEST_HOOKS.photoIdleMs || 4000); continue; }
                 const job = photoQueue.shift();
                 photoQueued.delete(job.nickname);
                 // Skip anything scrolled or filtered off the list since queuing.
@@ -4348,16 +4623,15 @@
             ph = makePlaceholder();
             avLink.appendChild(ph);
         }
-        // Refresh anything missing a picture, and anything whose activity date
-        // has gone stale. One request answers both, so a card that needs either
-        // gets brought fully up to date.
-        const staleAfter = Date.now() - STALE_ACTIVITY_MS;
-        const stale = p.activityChecked && p.checkedAt &&
-                      new Date(p.checkedAt).getTime() < staleAfter;
+        // Only a MISSING picture is fetched in the background. A card whose
+        // activity date had gone stale (checked more than two weeks ago) used
+        // to be re-fetched too, just for being drawn: up to two requests a card,
+        // fifty cards a list, in every tab, that nobody had asked for. Bringing
+        // dates up to date is what the re-check buttons are for (2026-12-17).
         const cooling = p.refreshTried &&
             Date.now() - new Date(p.refreshTried).getTime() < REFRESH_COOLDOWN_MS;
-        if ((!pic || stale) && !cooling) {
-            queuePhoto(p.nickname, ph, pic ? null : p.photoTried, d, activityDays);
+        if (!pic && !cooling) {
+            queuePhoto(p.nickname, ph, p.photoTried, d, activityDays);
         }
         // A missing photo that will not say why is the same shape as a profile
         // that has none. Name it.

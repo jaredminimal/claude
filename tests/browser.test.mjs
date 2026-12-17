@@ -70,7 +70,7 @@ window.GM_xmlhttpRequest = function(opts){
   }).catch(e => opts.onerror && opts.onerror(e));
 };
 window.unsafeWindow = window;
-try { localStorage.setItem('asl_test_hooks', JSON.stringify({fullBatch:8})); } catch (e) {}
+try { localStorage.setItem('asl_test_hooks', JSON.stringify({fullBatch:8,gapFloorMs:0,hourCap:1000000,dayCap:1000000,photoIdleMs:300})); } catch (e) {}
 window.__rejections = [];
 window.addEventListener('unhandledrejection', e => {
   window.__rejections.push(String(e.reason && e.reason.stack || e.reason));
