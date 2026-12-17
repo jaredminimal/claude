@@ -127,7 +127,7 @@ async function crawl(mode, loads) {
       await new Promise(r => setTimeout(r, 50));
     } catch (e) { copied = 'ERR ' + e.message; }
     return {
-      shapes: (() => { try { return JSON.parse(localStorage.getItem('asl_request_shapes') || '{}'); } catch (e) { return null; } })(),
+      shapes: (() => { try { return JSON.parse(localStorage.getItem('asl_request_shapes2') || '{}'); } catch (e) { return null; } })(),
       readout: (document.getElementById('asl-shapes') || {}).textContent || '',
       copyShown: (document.getElementById('asl-shapes-copy') || { style: {} }).style.display,
       copied,
@@ -491,11 +491,13 @@ async function runPlaces(names) {
      r.q && r.q.done.every(d => !d.short), JSON.stringify(r.q && r.q.done.map(d => d.why)));
 }
 {
-  // The second place answers with FetLife's lockout page.
-  const r = await runPlaces(['Aguila', 'Lockedtown', 'Alpine']);
+  // The second place answers with FetLife's lockout page. The two made-up
+  // towns have no distance from Phoenix, so they come after the real one, in
+  // the order given.
+  const r = await runPlaces(['Aguila', 'Lockedtown', 'Aftertown']);
   ok('a lockout page stops the whole run', r.q && !r.q.active && /locked the account out/.test(r.st.banner || ''),
      (r.st.banner || '').slice(0, 120));
-  ok('and nothing is asked for after it', !r.paths.includes('alpine'), r.paths.join(','));
+  ok('and nothing is asked for after it', r.paths.join(',') === 'aguila,lockedtown', r.paths.join(','));
   ok('and the lockout is remembered, so the next start asks first', !!r.locked, String(r.locked));
 }
 

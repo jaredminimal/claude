@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.19.1**, working tree clean and pushed.
+script version **9.20.0**, working tree clean and pushed.
 
 ---
 
@@ -732,6 +732,91 @@ one "load" really costs - because each kind carries its count.
 Tested on the mocks (three checks in `tests/pagination.test.mjs`: the page's
 own request is recorded, numbered variants collapse to one kind, the Settings
 readout and the copy carry it). Not run on the live site.
+
+### 7.19 Follows and messages noticed without a click; places by distance; result numbers (v9.20.0)
+
+Three requests on 2026-12-17, all in one build.
+
+**"Is there a way to automate who I have followed and messaged in the system?
+I won't use it if I have to click it."** The marks of §7.17 need a click per
+person, so they were not going to be used. The script is on every FetLife page
+the user opens, so 9.20.0 reads what they did off the page they did it on
+(`startWatching` / `watchTick`, every 2s, plus a re-read 1.5s after a press on
+a follow switch). **It sends nothing to FetLife** - it only reads pages the
+user opened - so it cannot add to a lockout.
+
+- `followed` (ISO time it was noticed, `followedVia` `profile` | `list`):
+  - a profile `/NICK` of somebody in the library whose follow switch says
+    Following / Unfollow / Followed. "Following" is believed at once;
+    "Follow" clears the mark only when read twice running (`followReads`),
+    because a button can say Follow for a moment before the page fills in;
+  - a member card (`[data-member-card]`) whose OWN switch says Following;
+  - everybody on the member's own Following list, `/{me}/following`. `me` is
+    learnt from the header (`learnMe`, `asl_me`: the link round their own
+    picture). Somebody else's Following list marks nobody.
+- `messaged` (`messagedVia` `sent` | `inbox`, absent for a hand-made mark):
+  - any library member an inbox or conversation page points at (profile
+    link, picture `alt`, or the first bare word of a `/conversations/` row) is
+    `inbox` - the card says "In your inbox", never a date, because the day it
+    was noticed is not the day anything was written;
+  - a press on Send (or a form submit, or Ctrl/Cmd+Enter) on a conversation
+    page is remembered for a minute across the page change (`asl_send_mark`,
+    sessionStorage) and turns the person it went to - `?with=NICK`, or the only
+    library member the conversation shows - into `sent`, dated now.
+- A switch is found by its WORDS (`followWord`), on a button, or on a link with
+  no destination or one that ends `/follow`. A link that goes somewhere is not
+  a switch: "Following 212" and a feed's "Following" tab are both links. A
+  "Following" BUTTON beside a "Followers" button of the same kind is a pair of
+  tabs (`isTabPair`) and is skipped too. The first version of that guard also
+  threw out the real button whenever a "Followers 9" link sat near it - the
+  tests caught it; keep the same-kind condition.
+- Writes go through `dbPatchResult` (one read-modify-write transaction), since a
+  search or an activity check may be writing the same people.
+- Another tab showing the card is told through a `storage` event
+  (`asl_contact_ping`) and redraws it in place (`redrawCards`).
+- Filters gained "Following", "Not followed yet" and "Not followed or
+  messaged"; the CSV gained a Following column.
+- Settings > "Follows and messages" (`asl_watch_log`) says what was noticed and,
+  when a profile's switch could not be found, the names of the controls that
+  WERE on the page (`controlNames`). "Copy this list" carries those numbers.
+
+**Proven on mocks only (`tests/contacts.test.mjs`, 45 checks). Every one of
+the page shapes in that file is a guess at FetLife's markup.** What is proven
+is the script's rules. Whether FetLife's follow button is a button that says
+"Following", whether its inbox rows carry a name the way the mock's do, whether
+the header links the member's own picture to their profile - none of that is
+known. The Settings readout exists so one paste from the user settles it. Known
+soft spots: a conversation where the other person wrote first and was never
+answered still reads "In your inbox"; an @mention of a library member inside a
+conversation would mark them; a message sent from a pop-up on a profile page
+(if FetLife has one) is only picked up when the inbox is next opened; anything
+done on the phone is picked up only when the inbox / Following list is next
+opened in this browser.
+
+**The request list no longer carries names.** Found while testing the above: a
+profile page's own requests have the nickname in the address
+(`/SomeName/activity`), and §7.18's list is made to be pasted into a chat.
+`safePath` replaces a first path part that is not one of the site's own route
+words (`ROUTE_WORDS`), any part that is a library nickname or follows `/users/`,
+and `exampleOf` keeps a query value only when it is a number or true/false. The
+key moved to `asl_request_shapes2` and the 9.19.1 list is deleted on start.
+
+**"Organize the cities starting with Phoenix then the rest in relation to
+their distance from Phoenix."** `ARIZONA_BY_DISTANCE` is the 153 places with
+straight-line miles from Phoenix, nearest first; `getPlaces` sorts every list
+it returns that way (a list saved alphabetically by 9.18/9.19 keeps its ticks),
+and a pasted place with no known distance goes last. The queue runs in the
+order shown. Coordinates: 119 from GeoNames (npm `all-the-cities`), 34 small
+places from memory to about a mile or two - good for ordering, not for
+surveying. "Desert Hills" is taken as the Mohave County one (152 mi), which is
+the one GeoNames lists; there is another just north of Phoenix.
+
+**"Number the results ... oldest being 1 and newest being whatever number."**
+`numberResults` ranks the whole library in the order found (`foundOrder`:
+search number, then time found, then nickname) and each card shows `#N`.
+"Newest first" is exactly that order reversed. Derived on every draw, never
+stored, so it is the same under every filter and on both tabs; it shifts only
+when people are removed from the library. Also the last CSV column.
 
 ---
 

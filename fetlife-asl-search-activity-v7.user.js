@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.19.1
+// @version        9.20.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -61,26 +61,47 @@
 
     // Every Arizona place FetLife lists (given 2026-12-16). The address of a
     // place is its name in lower case, dots dropped, spaces as hyphens.
-    const ARIZONA_PLACES = ['Aguila','Ajo','Alpine','Antares','Anthem','Apache Junction','Arivaca',
-        'Arizona City','Arizona Village','Ash Fork','Avondale','Bagdad','Benson','Bisbee',
-        'Black Canyon City','Bouse','Bowie','Brenda','Buckeye','Bullhead City','Camp Verde','Carefree',
-        'Casa Grande','Cave Creek','Chandler','Chinle','Chino Valley','Chloride','Clarkdale','Clifton',
-        'Colorado City','Concho','Coolidge','Cornville','Cottonwood','Crown King','Desert Hills','Dewey',
-        'Dewey-Humboldt','Dolan Springs','Douglas','Duncan','Eagar','Ehrenberg','El Mirage','Eloy',
-        'Flagstaff','Florence','Fort Mohave','Fountain Hills','Fredonia','Gila Bend','Gilbert','Glendale',
-        'Globe','Gold Canyon','Golden Valley','Goodyear','Grand Canyon','Green Valley','Guadalupe','Hayden',
-        'Heber-Overgaard','Hereford','Holbrook','Hope','Huachuca City','Jerome','Joseph City','Kearny',
-        'Kingman','Lake Havasu City','Laveen','Litchfield Park','Littlefield','Mammoth','Marana','Maricopa',
-        'Mayer','Mesa','Miami','Mobile','Mohave Valley','Morenci','New River','Nogales','Oracle',
-        'Oro Valley','Page','Paradise Valley','Parker','Patagonia','Paulden','Payson','Peoria','Phoenix',
-        'Pima','Pinetop-Lakeside','Prescott','Prescott Valley','Quartzsite','Queen Creek','Rimrock',
-        'Rio Rico','Safford','Sahuarita','Saint Johns','San Luis','San Manuel','San Tan Valley','Santan',
-        'Scottsdale','Sedona','Show Low','Sierra Vista','Sierra Vista Southeast','Snowflake','Somerton',
-        'Sonoita','South Tucson','Springerville','St. Johns','Strawberry','Sun City','Sun City West',
-        'Sun Lakes','Superior','Surprise','Taylor','Tempe','Thatcher','Tolleson','Tombstone','Tonopah',
-        'Tonto Basin','Topock','Tuba City','Tucson','Tucson Estates','Tucson Mountains','Vail',
-        'Village of Oak Creek','Waddell','Wellton','Why','Wickenburg','Willcox','Williams','Winslow',
-        'Wittmann','Youngtown','Yucca','Yuma'];
+    // Arizona, from Phoenix outward: each place with its straight-line miles
+    // from Phoenix, nearest first. A run through the places goes in this
+    // order, so the nearest people are found first and a run that is stopped
+    // early has still covered the middle of the map.
+    const ARIZONA_BY_DISTANCE = [
+        ['Phoenix',0], ['Laveen',8], ['Guadalupe',8], ['Glendale',9], ['Paradise Valley',9],
+        ['Tempe',10], ['Tolleson',11], ['Scottsdale',11], ['Peoria',13], ['Mesa',15],
+        ['Sun City',15], ['Avondale',16], ['Goodyear',16], ['Youngtown',17], ['Chandler',17],
+        ['Litchfield Park',17], ['Gilbert',18], ['El Mirage',18], ['Surprise',20],
+        ['Sun Lakes',20], ['Sun City West',21], ['Waddell',22], ['Fountain Hills',23],
+        ['Santan',27], ['Maricopa',27], ['Carefree',27], ['Cave Creek',28], ['Queen Creek',29],
+        ['Anthem',29], ['Mobile',29], ['Buckeye',30], ['Apache Junction',30], ['New River',33],
+        ['Wittmann',35], ['San Tan Valley',36], ['Gold Canyon',37], ['Black Canyon City',43],
+        ['Casa Grande',43], ['Coolidge',46], ['Florence',49], ['Tonopah',50], ['Gila Bend',51],
+        ['Tonto Basin',52], ['Wickenburg',52], ['Arizona City',53], ['Crown King',55],
+        ['Eloy',56], ['Superior',57], ['Mayer',66], ['Payson',69], ['Miami',70], ['Aguila',72],
+        ['Kearny',72], ['Strawberry',74], ['Globe',74], ['Dewey',75], ['Dewey-Humboldt',75],
+        ['Camp Verde',78], ['Prescott',79], ['Hayden',81], ['Prescott Valley',81],
+        ['Rimrock',85], ['Marana',85], ['Ajo',87], ['Cornville',88], ['Cottonwood',89],
+        ['Jerome',90], ['Why',90], ['Clarkdale',91], ['Chino Valley',93],
+        ['Village of Oak Creek',94], ['Oracle',95], ['Hope',96], ['Mammoth',97],
+        ['Oro Valley',97], ['Tucson Mountains',99], ['Sedona',100], ['Bagdad',102],
+        ['Paulden',102], ['San Manuel',102], ['Tucson Estates',104], ['South Tucson',108],
+        ['Tucson',108], ['Brenda',109], ['Heber-Overgaard',109], ['Bouse',116],
+        ['Sahuarita',122], ['Flagstaff',123], ['Williams',125], ['Ash Fork',125], ['Vail',125],
+        ['Quartzsite',125], ['Green Valley',127], ['Show Low',130], ['Pinetop-Lakeside',131],
+        ['Wellton',131], ['Taylor',134], ['Winslow',134], ['Pima',135], ['Snowflake',136],
+        ['Parker',136], ['Arivaca',136], ['Thatcher',140], ['Ehrenberg',142], ['Safford',143],
+        ['Joseph City',144], ['Benson',145], ['Lake Havasu City',147], ['Sonoita',148],
+        ['Holbrook',149], ['Rio Rico',151], ['Desert Hills',152], ['Patagonia',153],
+        ['Yucca',154], ['Willcox',154], ['Yuma',156], ['Concho',158], ['Morenci',159],
+        ['Nogales',160], ['Huachuca City',162], ['Clifton',163], ['Topock',164],
+        ['Somerton',164], ['Kingman',165], ['Eagar',166], ['Sierra Vista',167],
+        ['Springerville',167], ['Tombstone',167], ['Antares',168], ['Bowie',169],
+        ['San Luis',170], ['Alpine',171], ['Saint Johns',172], ['St. Johns',172],
+        ['Arizona Village',173], ['Golden Valley',173], ['Sierra Vista Southeast',175],
+        ['Mohave Valley',177], ['Duncan',180], ['Grand Canyon',180], ['Fort Mohave',180],
+        ['Hereford',180], ['Chloride',182], ['Bullhead City',185], ['Bisbee',186],
+        ['Tuba City',192], ['Dolan Springs',194], ['Douglas',207], ['Chinle',235], ['Page',242],
+        ['Fredonia',243], ['Colorado City',250], ['Littlefield',260]];
+    const ARIZONA_PLACES = ARIZONA_BY_DISTANCE.map(p => p[0]);
     const DB_NAME = 'asl_search_db';
     const DB_VERSION = 3;
     const STORE_NAME = 'results';
@@ -157,6 +178,29 @@
             const req = tx.objectStore(STORE_NAME).get(nickname);
             req.onsuccess = () => resolve(req.result || null);
             req.onerror = () => reject(req.error);
+        });
+    }
+
+    // Change one person's record inside a single transaction. A follow or a
+    // message can be noticed while a search or an activity check is writing
+    // the same people, and read-then-write in two steps would let one of them
+    // undo the other. `change` returns false to leave the record alone.
+    async function dbPatchResult(nickname, change) {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            let out = null;
+            const req = store.get(nickname);
+            req.onsuccess = () => {
+                const rec = req.result;
+                if (!rec || change(rec) === false) return;
+                store.put(rec);
+                out = rec;
+            };
+            tx.oncomplete = () => resolve(out);
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
         });
     }
 
@@ -516,8 +560,11 @@
                         <select id="${p}mark" style="margin:0;flex:1;min-width:0">
                             <option value="any">Everyone</option>
                             <option value="starred">Starred</option>
+                            <option value="untouched">Not followed or messaged</option>
                             <option value="unmessaged">Not messaged yet</option>
                             <option value="messaged">Messaged</option>
+                            <option value="unfollowed">Not followed yet</option>
+                            <option value="followed">Following</option>
                             <option value="skipped">Skipped</option>
                         </select>
                     </div>
@@ -581,7 +628,7 @@
                     <button class="asl-b" id="asl-go">Start Search</button>
                     <div id="asl-status"></div>
                     <div class="sec">Or: search many places in a row</div>
-                    <p style="font-size:12px;color:#999;margin:0 0 6px">Tick places and it searches each one's Kinksters list to the end, one after another, with the filters above, until every place is done or you press Stop Search. You do not need to open the pages yourself. Activity is checked once, at the end.</p>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">Tick places and it searches each one's Kinksters list to the end, one after another, with the filters above, until every place is done or you press Stop Search. You do not need to open the pages yourself. Activity is checked once, at the end. The places are in order of distance from Phoenix, nearest first, and are searched in that order.</p>
                     <div class="sh" id="asl-ph"></div>
                     <div class="cg" id="asl-places" style="max-height:130px"></div>
                     <div id="asl-places-count" style="font-size:11px;color:#888;margin:-4px 0 6px"></div>
@@ -680,6 +727,9 @@
                     <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
+                    <div class="sec">Follows and messages</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">Nothing to click. When you follow someone or write to them on FetLife in this browser, their card here says so by itself. To bring in people you already follow or have written to, open your own Following list and your inbox once and scroll to the bottom of each. It only reads pages you open; it asks FetLife for nothing.</p>
+                    <div id="asl-watch" style="font-size:12px;color:#9ab;white-space:pre-wrap"></div>
                     <div class="sec">What FetLife's list asks for</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">A search stops while Chrome is minimized or covered, because FetLife only loads more people while the page is being drawn. This notes the requests the page makes while a search runs, so a loader that works in a hidden window can be built. It only listens; it sends nothing.</p>
                     <div id="asl-shapes" style="font-size:11px;color:#9ab;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace"></div>
@@ -699,7 +749,7 @@
                 panel.querySelectorAll('.asl-tab').forEach(x => x.classList.remove('on'));
                 b.classList.add('on');
                 document.getElementById('asl-t-' + b.dataset.t).classList.add('on');
-                if (b.dataset.t === 'settings') renderShapes();
+                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); }
             });
         });
 
@@ -737,6 +787,7 @@
         document.getElementById('asl-clear').addEventListener('click', clearResults);
         document.getElementById('asl-shapes-copy').addEventListener('click', copyShapes);
         renderShapes();
+        renderWatch();
         // Explicitly true. This used to be wired straight to the function, so
         // the click event arrived as `refreshAvatars` and was truthy by
         // accident - which is why every run was quietly fetching photos too,
@@ -965,11 +1016,29 @@
     function slugOf(name) {
         return String(name).toLowerCase().replace(/\./g, '').trim().replace(/\s+/g, '-');
     }
+    const ARIZONA_URL = 'https://fetlife.com/p/united-states/arizona/';
+    const PLACE_MILES = new Map(ARIZONA_BY_DISTANCE.map(p => [slugOf(p[0]), p[1]]));
+    // How far a place is from Phoenix, or null for one this script has no
+    // distance for (a place pasted in from another state).
+    function milesFromPhoenix(place) {
+        const url = String(place.url || '').toLowerCase().replace(/\/+$/, '').replace(/\/kinksters$/, '');
+        const slug = url.startsWith(ARIZONA_URL) ? url.slice(ARIZONA_URL.length) : null;
+        if (slug !== null && PLACE_MILES.has(slug)) return PLACE_MILES.get(slug);
+        if (slug === null && url) return null;
+        const byName = slugOf(place.name || '');
+        return PLACE_MILES.has(byName) ? PLACE_MILES.get(byName) : null;
+    }
+    // Always nearest to Phoenix first - a list saved by an earlier version was
+    // alphabetical, and its ticks have to survive being put in order. Places
+    // with no known distance keep the order they were added in, at the end.
     function getPlaces() {
         const saved = readJson(PLACES_KEY, null);
-        if (Array.isArray(saved) && saved.length) return saved;
-        return ARIZONA_PLACES.map(n => ({
-            name: n, url: 'https://fetlife.com/p/united-states/arizona/' + slugOf(n), on: true }));
+        const list = (Array.isArray(saved) && saved.length) ? saved
+            : ARIZONA_PLACES.map(n => ({ name: n, url: ARIZONA_URL + slugOf(n), on: true }));
+        return list.map((pl, i) => ({ pl, i, mi: milesFromPhoenix(pl) })).sort((a, b) => {
+            if (a.mi === null || b.mi === null) return (a.mi === null) - (b.mi === null) || a.i - b.i;
+            return a.mi - b.mi || a.i - b.i;
+        }).map(x => x.pl);
     }
     function getQueue() { return readJson(QUEUE_KEY, null); }
     function saveQueue(q) { writeJson(QUEUE_KEY, q); }
@@ -980,8 +1049,11 @@
         const box = document.getElementById('asl-places');
         if (!box) return;
         const places = getPlaces();
-        box.innerHTML = places.map((p, i) =>
-            `<label><input type="checkbox" data-i="${i}"${p.on === false ? '' : ' checked'}> ${esc(p.name)}</label>`).join('');
+        box.innerHTML = places.map((p, i) => {
+            const mi = milesFromPhoenix(p);
+            return `<label><input type="checkbox" data-i="${i}"${p.on === false ? '' : ' checked'}> ${esc(p.name)}` +
+                (mi ? ` <span style="color:#777">${mi} mi</span>` : '') + '</label>';
+        }).join('');
         const on = places.filter(p => p.on !== false).length;
         const count = document.getElementById('asl-places-count');
         if (count) count.textContent = on + ' of ' + places.length + ' places ticked';
@@ -2185,40 +2257,66 @@
     // path flattened, the names of the query fields, one example, how big the
     // answer was) for the Settings tab to show. It only listens: it sends
     // nothing, and it changes nothing about the page.
-    const SHAPES_KEY = 'asl_request_shapes';
+    // What is written down is meant to be pasted into a chat, so it must not
+    // carry anybody's name. A profile's own requests have the nickname as the
+    // first part of the address (/SomeName/activity), so a first part that is
+    // not one of the site's own route words is replaced, as is any part that
+    // is a nickname in the library or follows /users/. Query VALUES are kept
+    // only when they are numbers or true/false; anything else is described by
+    // its length. The earlier list (v9.19.1) did none of this and is dropped.
+    const SHAPES_KEY = 'asl_request_shapes2';
+    try { localStorage.removeItem('asl_request_shapes'); } catch (e) { /* off */ }
+    const ROUTE_WORDS = new Set(('p places api graphql gql v1 v2 v3 v4 ajax xhr rpc internal search autocomplete ' +
+        'kinksters conversations inbox messages notifications home feed stories explore groups events fetishes ' +
+        'pictures videos posts writings users members relations follows followers following friends counts ' +
+        'presence cable polling heartbeat settings account session sessions login assets packs static locked ' +
+        'support help ads stats metrics telemetry log logs track tracking beacon collect').split(' '));
+    function safePath(pathname) {
+        const segs = String(pathname || '').split('/');
+        return segs.map((seg, i) => {
+            if (!seg) return seg;
+            const low = seg.toLowerCase();
+            if (i === 1 && !ROUTE_WORDS.has(low.replace(/\.(json|js|html)$/, ''))) return '(name)';
+            if (i > 1 && /^(users?|members?|profiles?)$/.test(segs[i - 1].toLowerCase()) && !/^\d+$/.test(seg)) return '(name)';
+            if (inLibrary(seg)) return '(name)';
+            return seg.replace(/\d+/g, '#');
+        }).join('/');
+    }
     const SHAPES_MAX = 60;
     let shapes = null;
     let shapesTimer = 0;
+    // Several tabs write this one list. Unless this tab has something not yet
+    // saved, it reads the saved copy afresh, so one tab's stale copy cannot
+    // overwrite what another has added.
     function getShapes() {
-        if (!shapes) {
+        if (!shapes || !shapesTimer) {
             try { shapes = JSON.parse(localStorage.getItem(SHAPES_KEY) || '{}') || {}; }
             catch (e) { shapes = {}; }
         }
         return shapes;
     }
     function saveShapes() {
+        try { localStorage.setItem(SHAPES_KEY, JSON.stringify(shapes || {})); } catch (e) { /* full: keep in memory */ }
         shapesTimer = 0;
-        try { localStorage.setItem(SHAPES_KEY, JSON.stringify(getShapes())); } catch (e) { /* full: keep in memory */ }
     }
     function shapeOf(url) {
         try {
             const u = new URL(url);
             const keys = [...new Set([...u.searchParams.keys()].map(k => k.replace(/\d+/g, '#')))].sort();
-            return u.pathname.replace(/\d+/g, '#') + (keys.length ? '?' + keys.join('&') : '');
+            return safePath(u.pathname) + (keys.length ? '?' + keys.join('&') : '');
         } catch (e) { return ''; }
     }
-    // An example is kept so the real field values can be seen - but never
-    // anything that looks like a credential, and nothing long.
+    // An example shows which fields carry a number (a page, a count) and which
+    // carry text - but never the text itself.
     function exampleOf(url) {
         try {
             const u = new URL(url);
             const bits = [];
             u.searchParams.forEach((v, k) => {
-                if (/token|auth|key|csrf|session|signature|secret/i.test(k)) v = '(hidden)';
-                else if (v.length > 40) v = v.slice(0, 16) + '...(' + v.length + ' characters)';
+                if (!/^(-?[\d.,:]+|true|false|null)$/i.test(v)) v = v ? '(text, ' + v.length + ' characters)' : '';
                 bits.push(k + '=' + v);
             });
-            return u.pathname + (bits.length ? '?' + bits.join('&') : '');
+            return safePath(u.pathname) + (bits.length ? '?' + bits.join('&') : '');
         } catch (e) { return ''; }
     }
     function noteShape(entry) {
@@ -2241,7 +2339,7 @@
         rec.status = entry.responseStatus || 0;
         rec.bytes = Math.round(entry.decodedBodySize || entry.encodedBodySize || 0);
         rec.ex = exampleOf(entry.name);
-        rec.on = location.pathname.replace(/\d+/g, '#');
+        rec.on = safePath(location.pathname);
         if (!shapesTimer) shapesTimer = setTimeout(saveShapes, 1500);
     }
     function shapesReport() {
@@ -2254,6 +2352,8 @@
             lines.push('    example: ' + r.ex);
             lines.push('    ' + r.via + ', answer ' + (r.status || '?') + ', ' + r.bytes + ' bytes, seen on ' + r.on);
         }
+        lines.push('', 'Follows and messages');
+        watchSummary(false).forEach(l => lines.push(l));
         return lines.join('\n');
     }
     function renderShapes() {
@@ -2289,6 +2389,402 @@
             ta.remove();
             say(done ? 'Copied - paste it into the chat' : 'Could not copy - send a screenshot of this instead');
         }
+    }
+
+
+    // =====================
+    // WHO I FOLLOWED AND WROTE TO - NOTICED, NEVER CLICKED
+    // =====================
+    // A mark that has to be clicked does not get clicked. This script is on
+    // every FetLife page the user opens, so it reads what they did off the page
+    // they did it on: a profile whose button says Following, a conversation
+    // that exists, a message that was just sent. It only READS pages the user
+    // opened themselves - it asks FetLife for nothing, so it cannot add to a
+    // lockout. Everything here goes by the WORDS on a control rather than its
+    // markup, because the markup cannot be seen from outside a signed-in
+    // browser; what it could not read is counted for the Settings tab.
+    const WATCH_KEY = 'asl_watch_log';
+    const CONTACT_PING_KEY = 'asl_contact_ping';
+    const SEND_KEY = 'asl_send_mark';
+    const ME_KEY = 'asl_me';
+    const WATCH_MS = TEST_HOOKS.watchMs || 2000;
+    let nickIndex = null;
+    let nickIndexAt = 0;
+    async function loadNickIndex() {
+        if (nickIndex && Date.now() - nickIndexAt < 60000) return;
+        const keys = await dbGetNicknames();
+        nickIndex = new Map([...keys].map(k => [String(k).toLowerCase(), k]));
+        nickIndexAt = Date.now();
+    }
+    const inLibrary = name => (nickIndex && name && nickIndex.get(String(name).toLowerCase())) || null;
+    function bumpWatch(change) {
+        const w = readJson(WATCH_KEY, {});
+        change(w);
+        writeJson(WATCH_KEY, w);
+    }
+    const countWatch = key => bumpWatch(w => { w[key] = (w[key] || 0) + 1; });
+
+    // Record that somebody is (or is no longer) followed, or has been written
+    // to. Returns the changed record, or null when there was nothing to change.
+    async function noteContact(nickname, field, on, via) {
+        const rec = await dbPatchResult(nickname, r => {
+            const upgrade = on && field === 'messaged' && via === 'sent' && r.messagedVia === 'inbox';
+            if ((on ? !!r[field] : !r[field]) && !upgrade) return false;
+            r[field] = on ? new Date().toISOString() : null;
+            if (on) r[field + 'Via'] = via; else delete r[field + 'Via'];
+        });
+        if (!rec) return null;
+        bumpWatch(w => {
+            const key = field === 'followed' ? (on ? 'follows' : 'unfollows') : 'messages';
+            w[key] = (w[key] || 0) + 1;
+            const what = field === 'followed' ? (on ? 'following' : 'no longer following')
+                       : via === 'sent' ? 'wrote to' : 'in your inbox:';
+            w.last = [{ t: Date.now(), nick: nickname, what }].concat(w.last || []).slice(0, 5);
+        });
+        // Another tab may be showing this person's card. Tell it.
+        try { localStorage.setItem(CONTACT_PING_KEY, JSON.stringify({ nick: nickname, t: Date.now() })); } catch (e) { /* full */ }
+        redrawCards(rec);
+        renderWatch();
+        return rec;
+    }
+
+    function controlLabel(el) {
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        return String(text || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || '')
+            .replace(/\s+/g, ' ').trim();
+    }
+    // 'yes' for a control that says this person is followed, 'no' for one that
+    // offers to follow them, null for anything else. The nickname may trail.
+    function followWord(label, nick) {
+        if (!label || label.length > 60) return null;
+        let t = label.toLowerCase().replace(/^[^a-z]+/, '');
+        const tail = nick ? String(nick).toLowerCase() : '';
+        if (tail && (t.endsWith(' ' + tail) || t.endsWith(' @' + tail))) t = t.slice(0, t.lastIndexOf(' ')).trim();
+        if (t === 'following' || t === 'unfollow' || t === 'followed') return 'yes';
+        if (t === 'follow' || t === 'follow back') return 'no';
+        return null;
+    }
+    const CONTROLS = 'button, a, [role="button"], input[type="submit"], input[type="button"]';
+    // A link that GOES somewhere is not a follow switch: "Following 212" and a
+    // feed's "Following" tab are both links. A switch is a button, or a link
+    // with no destination, or one whose destination is the follow action.
+    function isSwitch(el) {
+        if (el.closest('#asl, #asl-crawl-banner')) return false;
+        if (el.tagName !== 'A') return true;
+        const href = (el.getAttribute('href') || '').trim();
+        if (!href || href.charAt(0) === '#' || /^javascript:/i.test(href)) return true;
+        return /\/(un)?follows?\/?(\?|$)/i.test(href);
+    }
+    // "Following" beside "Followers" is a pair of tabs, not a switch - even
+    // when the tabs are buttons rather than links. Only another control of
+    // the same kind counts: a "Followers 9" LINK next to the real button is
+    // an ordinary profile, and must not hide the button.
+    function isTabPair(el) {
+        const box = el.parentElement && el.parentElement.children.length === 1
+            ? el.parentElement.parentElement : el.parentElement;   // each tab may sit in its own <li>
+        if (!box) return false;
+        for (const other of box.querySelectorAll(CONTROLS)) {
+            if (other === el || other.tagName !== el.tagName || !isSwitch(other)) continue;
+            if (/^followers?\b/i.test(controlLabel(other))) return true;
+        }
+        return false;
+    }
+    function readFollow(root, nick, insideCard) {
+        for (const el of root.querySelectorAll(CONTROLS)) {
+            if (!isSwitch(el)) continue;
+            if (!insideCard && el.closest('[data-member-card]')) continue;
+            const word = followWord(controlLabel(el), nick);
+            if (!word || isTabPair(el)) continue;
+            return word;
+        }
+        return null;
+    }
+    // What the controls on a page are called, for a profile whose follow
+    // button could not be found. Control names only - nothing anybody wrote.
+    function controlNames(nick) {
+        const out = [];
+        for (const el of document.querySelectorAll(CONTROLS)) {
+            if (el.closest('#asl, #asl-crawl-banner, [data-member-card]')) continue;
+            let t = controlLabel(el);
+            if (!t || t.length > 28) continue;
+            if (el.tagName === 'A' && !/follow|friend|message/i.test(t)) continue;
+            if (nick) t = t.split(nick).join('NICK');
+            t = el.tagName.toLowerCase() + ':' + t;
+            if (!out.includes(t)) out.push(t);
+            if (out.length >= 30) break;
+        }
+        return out;
+    }
+
+    // The nickname a link points at, if it points at a profile.
+    function nickOfLink(a) {
+        try {
+            const u = new URL(a.href, location.href);
+            if (!/(^|\.)fetlife\.com$/i.test(u.hostname)) return null;
+            const m = u.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
+            return m ? inLibrary(m[1]) : null;
+        } catch (e) { return null; }
+    }
+    // Everybody from the library that this page points at or pictures.
+    function libraryPeopleOn(root) {
+        const found = new Set();
+        root.querySelectorAll('a[href]').forEach(a => {
+            if (a.closest('#asl, #asl-crawl-banner')) return;
+            const n = nickOfLink(a);
+            if (n) found.add(n);
+        });
+        root.querySelectorAll('img[alt], img[title]').forEach(img => {
+            if (img.closest('#asl, #asl-crawl-banner')) return;
+            const n = inLibrary((img.getAttribute('alt') || img.getAttribute('title') || '').trim().replace(/^@/, ''));
+            if (n) found.add(n);
+        });
+        root.querySelectorAll('[data-member-card]').forEach(c => {
+            const n = inLibrary(c.getAttribute('data-member-card'));
+            if (n) found.add(n);
+        });
+        return found;
+    }
+    // An inbox row is a link to a conversation with the other person's name as
+    // plain text. The name is the first thing in the row that is one bare word.
+    function namesInConversationRows() {
+        const found = new Set();
+        document.querySelectorAll('a[href*="/conversations/"]').forEach(a => {
+            if (a.closest('#asl, #asl-crawl-banner')) return;
+            for (const el of a.querySelectorAll('*')) {
+                if (el.children.length) continue;
+                const t = (el.textContent || '').trim().replace(/^@/, '');
+                if (!/^[A-Za-z0-9_-]{3,30}$/.test(t)) continue;
+                const n = inLibrary(t);
+                if (n) found.add(n);
+                break;
+            }
+        });
+        return found;
+    }
+
+    // The signed-in member's own nickname, learnt from the site header (their
+    // picture there links to their profile). Only needed to recognise their
+    // own Following list; nothing breaks without it.
+    function learnMe() {
+        const known = localStorage.getItem(ME_KEY);
+        if (known) return known;
+        for (const scope of document.querySelectorAll('header, nav, [role="banner"]')) {
+            for (const img of scope.querySelectorAll('img[src*="cdn.fetlife.com"]')) {
+                const a = img.closest('a[href]');
+                if (!a) continue;
+                try {
+                    const m = new URL(a.href, location.href).pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
+                    // A header picture that links to a page of the site,
+                    // not to a profile, names nobody.
+                    if (m && !ROUTE_WORDS.has(m[1].toLowerCase())) { localStorage.setItem(ME_KEY, m[1]); return m[1]; }
+                } catch (e) { /* not a link */ }
+            }
+        }
+        return '';
+    }
+
+    const watchOnce = new Set();          // things counted once per page load
+    const once = key => { if (watchOnce.has(key)) return false; watchOnce.add(key); return true; };
+    const followReads = new Map();        // nickname -> the last answer read
+    let profileKey = '';
+    let profileSince = 0;
+    async function watchProfile() {
+        const m = location.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
+        const nick = m && inLibrary(m[1]);
+        if (!nick) return;
+        if (profileKey !== nick) { profileKey = nick; profileSince = Date.now(); }
+        if (once('seen:' + nick)) countWatch('profileSeen');
+        const state = readFollow(document, nick, false);
+        if (!state) {
+            // Give a slow page time to draw before calling it unreadable.
+            if (Date.now() - profileSince > (TEST_HOOKS.watchGiveUpMs || 8000) && once('miss:' + nick)) {
+                bumpWatch(w => { w.profileMiss = (w.profileMiss || 0) + 1; w.profileControls = controlNames(nick); });
+                renderWatch();
+            }
+            return;
+        }
+        if (once('read:' + nick)) countWatch('profileRead');
+        // "Following" is believed at once. "Follow" has to be read twice
+        // running: a button can say Follow for a moment before the page has
+        // filled in, and one glance must not un-follow somebody in the record.
+        const before = followReads.get(nick);
+        followReads.set(nick, state);
+        if (state === 'yes') await noteContact(nick, 'followed', true, 'profile');
+        else if (before === 'no') await noteContact(nick, 'followed', false, 'profile');
+    }
+
+    // Lists of people: a card whose own button says Following.
+    const cardTries = new WeakMap();
+    async function watchCards() {
+        for (const card of memberCards()) {
+            const tries = cardTries.get(card) || 0;
+            if (tries >= 3) continue;
+            const nick = inLibrary(card.getAttribute('data-member-card'));
+            if (!nick) continue;
+            cardTries.set(card, tries + 1);
+            const state = readFollow(card, nick, true);
+            if (!state) continue;
+            cardTries.set(card, 3);
+            if (once('cardctl')) countWatch('cardControls');
+            if (state === 'yes') await noteContact(nick, 'followed', true, 'list');
+        }
+    }
+
+    // The signed-in member's own Following list: everybody on it is followed.
+    async function watchFollowingList() {
+        const m = location.pathname.match(/^\/([A-Za-z0-9_-]+)\/following\/?$/i);
+        if (!m) return;
+        const me = learnMe();
+        if (!me) { if (once('following-unknown')) countWatch('followingListUnknown'); return; }
+        if (me.toLowerCase() !== m[1].toLowerCase()) return;
+        if (once('following-list')) countWatch('followingListSeen');
+        for (const nick of libraryPeopleOn(document)) await noteContact(nick, 'followed', true, 'list');
+    }
+
+    function conversationKind() {
+        const p = location.pathname;
+        if (/^\/inbox(\/|$)/i.test(p) || /^\/conversations\/?$/i.test(p)) return 'inbox';
+        const m = p.match(/^\/conversations\/([^\/]+)/i);
+        if (!m) return null;
+        return m[1].toLowerCase() === 'new' ? 'new' : 'conversation';
+    }
+    // A press of Send is remembered for a minute, across the page change that
+    // follows it, so the conversation it lands on can be dated as a message
+    // rather than as something merely seen in the inbox.
+    function noteSendPressed() {
+        const kind = conversationKind();
+        if (kind !== 'new' && kind !== 'conversation') return;
+        let to = '';
+        try { to = new URLSearchParams(location.search).get('with') || ''; } catch (e) { /* no query */ }
+        try { sessionStorage.setItem(SEND_KEY, JSON.stringify({ t: Date.now(), to, from: location.pathname })); } catch (e) { /* off */ }
+    }
+    function recentSend() {
+        try {
+            const mark = JSON.parse(sessionStorage.getItem(SEND_KEY) || 'null');
+            return mark && Date.now() - mark.t < 60000 ? mark : null;
+        } catch (e) { return null; }
+    }
+    async function watchConversations() {
+        const kind = conversationKind();
+        if (!kind || kind === 'new') return;
+        if (once('conv:' + location.pathname)) countWatch(kind === 'inbox' ? 'inboxSeen' : 'conversationSeen');
+        const people = libraryPeopleOn(document);
+        namesInConversationRows().forEach(n => people.add(n));
+        if (people.size && once('convhit:' + location.pathname)) countWatch('conversationMatched');
+        // Who a just-pressed Send went to: the person named in the address of
+        // a new message, or the only library member this conversation shows.
+        const send = kind === 'conversation' ? recentSend() : null;
+        let sentTo = null;
+        if (send) {
+            sentTo = inLibrary(send.to) || (people.size === 1 ? [...people][0] : null);
+            if (sentTo) { people.add(sentTo); try { sessionStorage.removeItem(SEND_KEY); } catch (e) { /* off */ } }
+        }
+        for (const nick of people) await noteContact(nick, 'messaged', true, nick === sentTo ? 'sent' : 'inbox');
+    }
+
+    let watchBusy = false;
+    async function watchTick() {
+        if (watchBusy || lockedOutPage()) return;
+        watchBusy = true;
+        try {
+            await loadNickIndex();
+            if (!nickIndex.size) return;
+            learnMe();
+            await watchProfile();
+            await watchCards();
+            await watchFollowingList();
+            await watchConversations();
+        } catch (e) { console.error('[ASL] watch:', e); }
+        finally { watchBusy = false; }
+    }
+    function startWatching() {
+        setInterval(watchTick, WATCH_MS);
+        setTimeout(watchTick, 400);
+        // A press on a follow switch or on Send: look again shortly after, so
+        // the record changes while the person is still looking at the page.
+        document.addEventListener('click', e => {
+            const el = e.target && e.target.closest ? e.target.closest(CONTROLS) : null;
+            if (!el || el.closest('#asl, #asl-crawl-banner')) return;
+            const label = controlLabel(el);
+            if (/^(send|send message|send reply|reply)$/i.test(label)) noteSendPressed();
+            if (!/follow/i.test(label)) return;
+            const card = el.closest('[data-member-card]');
+            setTimeout(async () => {
+                try {
+                    await loadNickIndex();
+                    const nick = card && inLibrary(card.getAttribute('data-member-card'));
+                    if (nick) {
+                        const state = readFollow(card, nick, true);
+                        if (state) await noteContact(nick, 'followed', state === 'yes', 'list');
+                    } else {
+                        // On a profile a press is deliberate, so one reading of
+                        // "Follow" after it is enough to believe an unfollow.
+                        const m = location.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
+                        const who = m && inLibrary(m[1]);
+                        if (who && readFollow(document, who, false) === 'no') followReads.set(who, 'no');
+                        await watchTick();
+                    }
+                } catch (err) { console.error('[ASL] follow click:', err); }
+            }, TEST_HOOKS.watchClickMs || 1500);
+        }, true);
+        document.addEventListener('submit', noteSendPressed, true);
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) noteSendPressed();
+        }, true);
+        window.addEventListener('storage', e => {
+            if (e.key !== CONTACT_PING_KEY || !e.newValue) return;
+            try {
+                const ping = JSON.parse(e.newValue);
+                dbGetResult(ping.nick).then(rec => { if (rec) redrawCards(rec); renderWatch(); });
+            } catch (err) { /* not ours */ }
+        });
+    }
+
+    function watchSummary(withNames) {
+        const w = readJson(WATCH_KEY, {});
+        const n = k => w[k] || 0;
+        const lines = [];
+        lines.push('Noticed so far: ' + n('follows') + ' follow' + (n('follows') === 1 ? '' : 's') +
+            (n('unfollows') ? ', ' + n('unfollows') + ' unfollowed' : '') + ', ' +
+            n('messages') + ' conversation' + (n('messages') === 1 ? '' : 's') + '.');
+        if (withNames && w.last && w.last.length) {
+            const l = w.last[0];
+            lines.push('Latest: ' + l.what + ' ' + l.nick + ', ' +
+                new Date(l.t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+        }
+        if (n('profileSeen')) {
+            lines.push('Profiles from your library opened: ' + n('profileSeen') + '. Follow button read on ' + n('profileRead') +
+                (n('profileMiss') ? ', NOT found on ' + n('profileMiss') : '') + '.');
+        }
+        if (n('conversationSeen') || n('inboxSeen')) {
+            lines.push('Inbox opened ' + n('inboxSeen') + ' time' + (n('inboxSeen') === 1 ? '' : 's') + ', conversations ' +
+                n('conversationSeen') + '; someone from your library recognised on ' + n('conversationMatched') + '.');
+        }
+        if (n('followingListSeen')) lines.push('Your own Following list was read ' + n('followingListSeen') + ' time' + (n('followingListSeen') === 1 ? '' : 's') + '.');
+        if (n('followingListUnknown')) lines.push('A Following list was opened but could not be told to be yours (' + n('followingListUnknown') + ' time' + (n('followingListUnknown') === 1 ? '' : 's') + ').');
+        if (!withNames) {
+            lines.push('Own nickname known: ' + (localStorage.getItem(ME_KEY) ? 'yes' : 'no') +
+                '. Follow buttons seen on list cards: ' + (n('cardControls') ? 'yes' : 'no') + '.');
+            if (w.profileControls) lines.push('Controls on the last unread profile: ' + w.profileControls.join(' | '));
+        }
+        return lines;
+    }
+    function renderWatch() {
+        const box = document.getElementById('asl-watch');
+        if (!box) return;
+        const w = readJson(WATCH_KEY, {});
+        const lines = watchSummary(true);
+        if (!Object.keys(w).length) {
+            box.style.color = '#9ab';
+            box.textContent = 'Nothing noticed yet. Open a profile from your library, or your inbox, and this fills in.';
+            return;
+        }
+        const trouble = (w.profileMiss || 0) > 0 && !(w.profileRead || 0);
+        if (trouble) lines.push('The Follow button could not be read on any profile. Press "Copy this list" below and send it to Claude.');
+        box.style.color = trouble ? '#d96' : '#9ab';
+        box.textContent = lines.join('\n');
+        const btn = document.getElementById('asl-shapes-copy');
+        if (btn) btn.style.display = 'block';
     }
 
     function watchRequests() {
@@ -3363,14 +3859,22 @@
         return isNaN(t) ? 0 : t;
     }
 
+    // EVERY RESULT HAS A NUMBER: the order it was found in. 1 is the first
+    // person this library ever found and the highest number is the newest, so
+    // "Newest first" counts down to 1. It is worked out from the whole library
+    // each time a list is drawn, never stored - so it is the same on every tab
+    // and under every filter, and it only shifts when people are removed.
+    const foundOrder = (a, b) => ((a.batch || 0) - (b.batch || 0)) || ((a.foundAt || 0) - (b.foundAt || 0)) ||
+        (a.nickname < b.nickname ? -1 : a.nickname > b.nickname ? 1 : 0);
+    let resultNumber = new Map();
+    function numberResults(all) {
+        resultNumber = new Map([...all].sort(foundOrder).map((p, i) => [p.nickname, i + 1]));
+    }
+
     function sortProfiles(list, sortMode) {
         const sorted = [...list];
         if (sortMode === 'newest') {
-            sorted.sort((a, b) => {
-                const batchDiff = (b.batch || 0) - (a.batch || 0);
-                if (batchDiff !== 0) return batchDiff;
-                return (b.foundAt || 0) - (a.foundAt || 0);
-            });
+            sorted.sort((a, b) => foundOrder(b, a));
         } else if (sortMode === 'age-asc') {
             sorted.sort((a, b) => (a.age || 999) - (b.age || 999));
         } else if (sortMode === 'age-desc') {
@@ -3414,6 +3918,9 @@
             if (f.mark === 'starred') return !!p.starred;
             if (f.mark === 'messaged') return !!p.messaged;
             if (f.mark === 'unmessaged') return !p.messaged;
+            if (f.mark === 'followed') return !!p.followed;
+            if (f.mark === 'unfollowed') return !p.followed;
+            if (f.mark === 'untouched') return !p.followed && !p.messaged;
             return true;
         });
     }
@@ -3425,7 +3932,8 @@
         else if (f.ageMax) bits.push('age up to ' + f.ageMax);
         if (f.loc) bits.push('in "' + f.loc + '"');
         if (f.role) bits.push('role "' + f.role + '"');
-        const marks = { starred: 'starred', messaged: 'messaged', unmessaged: 'not messaged yet', skipped: 'skipped' };
+        const marks = { starred: 'starred', messaged: 'messaged', unmessaged: 'not messaged yet', skipped: 'skipped',
+                        followed: 'following', unfollowed: 'not followed yet', untouched: 'not followed or messaged' };
         if (marks[f.mark]) bits.push(marks[f.mark]);
         return bits;
     }
@@ -3856,8 +4364,13 @@
         const photoNote = (!pic && p.photoReason)
             ? `<div class="m" style="color:#b86">No photo: ${esc(p.photoReason)}</div>` : '';
         const meta = [p.age||'', p.gender||'', p.role||''].filter(Boolean).join(' / ');
-        const messagedNote = p.messaged
-            ? `<div class="m" style="color:#6c6">Messaged ${new Date(p.messaged).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>` : '';
+        // A conversation seen in the inbox is not dated as a message: the day
+        // it was noticed is not the day anything was written.
+        const shortDay = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        const messagedNote = !p.messaged ? ''
+            : p.messagedVia === 'inbox' ? '<div class="m" style="color:#6c6">In your inbox</div>'
+            : `<div class="m" style="color:#6c6">Messaged ${shortDay(p.messaged)}</div>`;
+        const followNote = p.followed ? '<div class="m" style="color:#7ad">Following</div>' : '';
         let activityLine = '';
         if (p.activityChecked) {
             if (p.lastActivity) {
@@ -3876,7 +4389,9 @@
             }
         }
         d.appendChild(avLink);
-        const infoHtml = `<div class="i"><a href="${esc(p.url)}" target="_blank">${esc(p.nickname)}</a>${meta?`<div class="m">${esc(meta)}</div>`:''}${p.location?`<div class="m">${esc(p.location)}</div>`:''}${activityLine}${messagedNote}${photoNote}</div><div class="act"><a href="${esc(p.url)}" target="_blank">Profile</a><a href="https://fetlife.com/conversations/new?with=${esc(p.nickname)}" target="_blank">Message</a>` +
+        const num = resultNumber.get(p.nickname);
+        const numHtml = num ? `<span class="num" title="Result number ${num}: the order it was found in, 1 being the oldest" style="color:#789;font-size:11px;margin-right:5px">#${num.toLocaleString('en-US')}</span>` : '';
+        const infoHtml = `<div class="i">${numHtml}<a href="${esc(p.url)}" target="_blank">${esc(p.nickname)}</a>${meta?`<div class="m">${esc(meta)}</div>`:''}${p.location?`<div class="m">${esc(p.location)}</div>`:''}${activityLine}${followNote}${messagedNote}${photoNote}</div><div class="act"><a href="${esc(p.url)}" target="_blank">Profile</a><a href="https://fetlife.com/conversations/new?with=${esc(p.nickname)}" target="_blank">Message</a>` +
             `<a href="#" data-mark="starred" style="color:${p.starred ? '#eb4' : '#89a'}">${p.starred ? '\u2605 Starred' : '\u2606 Star'}</a>` +
             `<a href="#" data-mark="messaged" style="color:${p.messaged ? '#6c6' : '#89a'}">${p.messaged ? '\u2713 Messaged' : 'Mark messaged'}</a>` +
             `<a href="#" data-mark="skipped" style="color:#89a">${p.skipped ? 'Unskip' : 'Skip'}</a></div>`;
@@ -3899,17 +4414,25 @@
     async function toggleMark(nickname, mark, activityDays) {
         const rec = await dbGetResult(nickname);
         if (!rec) return;
-        if (mark === 'messaged') rec.messaged = rec.messaged ? null : new Date().toISOString();
+        if (mark === 'messaged') { rec.messaged = rec.messaged ? null : new Date().toISOString(); delete rec.messagedVia; }
         else if (mark === 'starred' || mark === 'skipped') rec[mark] = !rec[mark];
         else return;
         await dbPutResults([rec]);
-        const pic = await dbGetAvatar(nickname);
-        for (const el of [...document.querySelectorAll('#asl .asl-r[data-nick]')]) {
-            if (el.dataset.nick !== nickname) continue;
+        await redrawCards(rec, activityDays);
+    }
+
+    // Redraw one person's card wherever it is on screen, in place.
+    async function redrawCards(rec, activityDays) {
+        const cards = [...document.querySelectorAll('#asl .asl-r[data-nick]')].filter(el => el.dataset.nick === rec.nickname);
+        if (!cards.length) return;
+        const days = activityDays || parseInt((document.getElementById('asl-activity') || {}).value) || 90;
+        const pic = await dbGetAvatar(rec.nickname);
+        for (const el of cards) {
+            if (!el.isConnected) continue;
             const prefix = el.closest('#asl-active-res') ? 'asl-af-' : 'asl-f-';
             const showingSkipped = ((document.getElementById(prefix + 'mark') || {}).value) === 'skipped';
             if (!!rec.skipped !== showingSkipped) el.remove();
-            else el.replaceWith(buildProfileCard(rec, activityDays, pic));
+            else el.replaceWith(buildProfileCard(rec, days, pic));
         }
     }
 
@@ -3958,6 +4481,7 @@
 
     async function loadAndDisplayResults() {
         const results = await dbGetAllResults();
+        numberResults(results);
         const activityDays = parseInt(document.getElementById('asl-activity').value) || 90;
         const total = results.length;
         const checkedCount = results.filter(p => p.activityChecked).length;
@@ -4278,7 +4802,7 @@
     // CSV EXPORT
     // =====================
     function writeCSV(rows, filenamePrefix) {
-        const hdr = ['Nickname','Age','Gender','Role','Location','Last Active','Profile URL','Starred','Messaged','Skipped'];
+        const hdr = ['Nickname','Age','Gender','Role','Location','Last Active','Profile URL','Starred','Messaged','Skipped','Following','Number'];
         const dataRows = rows.map(p => {
             let lastActive = '';
             if (p.lastActivity) {
@@ -4287,7 +4811,7 @@
                 lastActive = 'None found';
             }
             return [p.nickname, p.age||'', p.gender||'', p.role||'', p.location||'', lastActive, p.url,
-                    p.starred ? 'yes' : '', p.messaged ? String(p.messaged).slice(0, 10) : '', p.skipped ? 'yes' : ''];
+                    p.starred ? 'yes' : '', p.messaged ? String(p.messaged).slice(0, 10) : '', p.skipped ? 'yes' : '', p.followed ? 'yes' : '', resultNumber.get(p.nickname) || ''];
         });
         const csv = [hdr,...dataRows].map(r => r.map(c => '"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
         const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
@@ -4300,6 +4824,7 @@
     async function exportCSV() {
         const results = await dbGetAllResults();
         if (results.length === 0) { alert('No results'); return; }
+        numberResults(results);
         writeCSV(results, 'fetlife-all-results');
     }
 
@@ -4336,6 +4861,7 @@
             if (repaired) await clearPhotoGiveUps();
 
             watchRequests();
+            startWatching();
             if (lockedOutPage()) {
                 // Stand down before anything can navigate or ask for anything.
                 standDownForLockout();

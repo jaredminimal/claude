@@ -17,6 +17,12 @@ renamed the tests fail loudly instead of quietly testing nothing.
   composition of the Search and Find filters.
 - **`browser.test.mjs`** (Playwright + real Chromium) - the whole panel, driven
   for real against `mock-fetlife.mjs`.
+- **`pagination.test.mjs`**, **`features.test.mjs`** - the crawl in every shape
+  FetLife's list has taken, and the review features (filters, marks, backup).
+- **`contacts.test.mjs`** - follows and messages noticed off the pages the user
+  opens, the places in order of distance from Phoenix, and result numbers. Its
+  profile, inbox and conversation pages are GUESSES at FetLife's markup: it
+  proves the script's rules, not that FetLife looks like that.
 
 ## What the browser suite actually exercises
 
