@@ -28,6 +28,17 @@ renamed the tests fail loudly instead of quietly testing nothing.
   visible tab only. Counts requests at the network. `ASL_SCRIPT=<path>` runs
   it against another copy of the script, which is how it was shown to fail on
   the version before the brake.
+- **`brake-edges.test.mjs`** - the ways the brake could be got round or could
+  forget itself, found by auditing 9.21.0: page changes that nothing counted, a
+  profile that cost five requests, a lockout read as shorter than it is, a
+  hold that did not survive the page's storage being wiped, "too many
+  requests" being waited out, a ceiling a stray value could lift. 22 of its 26
+  checks fail on 9.21.0 (`ASL_SCRIPT=<old copy>`).
+
+These suites must never be run in a browser that can reach the real site:
+Chromium asks for each page's icon itself, outside what the mock intercepts.
+In this container fetlife.com is unreachable, which is why the runs end with
+"connect_rejected" lines.
 
 ## What the browser suite actually exercises
 

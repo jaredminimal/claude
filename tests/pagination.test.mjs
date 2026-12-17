@@ -114,6 +114,14 @@ async function crawl(mode, loads) {
     db.close(); return rows.length;
   }).catch(() => -1);
   const clicks = await page.evaluate(() => window.__clicks || 0).catch(() => 0);
+  // What the brake wrote down: requests counted for the search, any hold.
+  const brake = await page.evaluate(() => {
+    const j = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+    const l = j('asl_req_ledger') || {};
+    let n = 0;
+    for (const k of Object.keys(l)) n += (l[k][1] || 0);
+    return { crawl: n, hold: j('asl_hold'), blind: parseInt(localStorage.getItem('asl_blind_loads') || '0', 10) || 0 };
+  }).catch(() => ({ crawl: -1, hold: null, blind: -1 }));
   // The address book: what the page's own requests looked like, as stored and
   // as the Settings tab reads it back.
   await page.waitForTimeout(1800);
@@ -135,7 +143,7 @@ async function crawl(mode, loads) {
   }).catch(e => ({ shapes: null, readout: 'ERR ' + e.message, copied: '' }));
   await page.close();
   await ctx.close();
-  return { ...state, served: served.slice(), stored, clicks, sawRunningBanner, noted };
+  return { ...state, served: served.slice(), stored, clicks, sawRunningBanner, noted, brake };
 }
 
 console.log('\nPAGINATION');
@@ -163,10 +171,23 @@ ok('and finishes normally, with no halt banner',
    !working.active && !/served the same/.test(working.banner) &&
    /Done!/.test(working.status), working.status.slice(0, 120));
 
+// Turning a page is a request to FetLife like any other. Until 9.21.1 none of
+// them were counted, so a paging search ran with no ceiling at all.
+ok('every page the search turned to is counted against the ceilings',
+   working.brake.crawl >= working.served.length - 1 && working.served.length >= 4,
+   working.brake.crawl + ' counted for ' + working.served.length + ' pages served');
+
 // The page FetLife actually serves now: no pager, no next link, ?page= ignored,
 // more people appended as the bottom comes into view. Crawling it means
 // scrolling, and never navigating.
 const infinite = await crawl('infinite', 10);
+// This mock list grows without asking any server, so the request meter sees
+// nothing - which is exactly what would happen if FetLife's list asked in a
+// way the meter cannot see. The ceilings must not depend on the meter.
+const grows = Math.min(10, Math.ceil(M.PROFILES.length / M.SCROLL_BATCH)) - 1;
+ok('every load of a growing list counts for at least one request, even when the meter saw none',
+   infinite.brake.crawl >= grows && infinite.brake.blind >= grows,
+   infinite.brake.crawl + ' counted, ' + infinite.brake.blind + ' unseen, for ' + grows + ' loads');
 ok('an infinite-scroll page is crawled by scrolling, without navigating',
    infinite.served.length === 1, 'requested the page ' + infinite.served.length + ' times');
 ok('and everyone on it is collected, not just the first screenful',
@@ -389,11 +410,16 @@ async function untilDone(page, ms) {
 }
 {
   const throttled = await crawl('throttled', 10);
-  ok('a "too many requests" answer is noticed, waited out, and the search still finishes',
-     throttled.stored === M.PROFILES.length, throttled.stored + ' of ' + M.PROFILES.length + ' stored');
-  ok('and the search says so and slows itself down',
-     /refused 1 request/.test(throttled.banner) && throttled.delay > 1000,
-     'delay now ' + throttled.delay + 'ms; ' + throttled.banner.slice(-170));
+  // It used to wait a minute, slow down and carry on, three times over. After
+  // seven lockouts a refusal is one strike.
+  ok('a "too many requests" answer ends the search at once, keeping what it had',
+     !throttled.active && throttled.stored === 2 * M.SCROLL_BATCH,
+     throttled.stored + ' stored, active ' + throttled.active);
+  ok('and the whole tool holds for an hour, saying why',
+     !!throttled.brake.hold && throttled.brake.hold.refused === true &&
+     Math.abs(throttled.brake.hold.until - Date.now() - 3600000) < 300000 &&
+     /too many requests/.test(throttled.banner),
+     JSON.stringify(throttled.brake.hold) + ' ' + throttled.banner.slice(-170));
   // The page asked /p/throttle-probe itself; nothing in the script did.
   const rec = (throttled.noted.shapes || {})['/p/throttle-probe'];
   ok('the request the page made by itself is written down, with what came back',
@@ -411,14 +437,14 @@ async function untilDone(page, ms) {
   const refusing = await crawl('refusing', 10);
   // Each refused ask carried a different number in its query string: one kind.
   const kinds = Object.keys(refusing.noted.shapes || {});
-  ok('requests that differ only by a number are one kind, counted',
+  ok('a request that carries a number is written down with the number masked',
      kinds.length === 1 && kinds[0] === '/p/throttle-probe?#' &&
-     refusing.noted.shapes[kinds[0]].n >= 3,
+     refusing.noted.shapes[kinds[0]].n >= 1,
      JSON.stringify(refusing.noted.shapes));
-  ok('a list that keeps refusing ends the search rather than hammering on',
-     !refusing.active && /refused requests 3 times/.test(refusing.banner) &&
-     refusing.stored === 2 * M.SCROLL_BATCH,
-     refusing.stored + ' stored; ' + refusing.banner.slice(0, 120));
+  ok('a list that refuses is not asked again and again: the search ends on the first refusal',
+     !refusing.active && /too many requests/.test(refusing.banner) &&
+     refusing.noted.shapes[kinds[0]].n <= 2 && refusing.stored === 2 * M.SCROLL_BATCH,
+     refusing.stored + ' stored, asked ' + (refusing.noted.shapes[kinds[0]] || {}).n + ' times; ' + refusing.banner.slice(0, 120));
 }
 
 // A tab that is hidden or covered. FetLife does not load more there, so the
@@ -495,7 +521,7 @@ async function runPlaces(names) {
   // towns have no distance from Phoenix, so they come after the real one, in
   // the order given.
   const r = await runPlaces(['Aguila', 'Lockedtown', 'Aftertown']);
-  ok('a lockout page stops the whole run', r.q && !r.q.active && /locked this account out .*Nothing is being sent/.test(r.st.banner || ''),
+  ok('a lockout page stops the whole run', r.q && !r.q.active && /locked this account out.*nothing (is being|will be) sent/i.test(r.st.banner || ''),
      (r.st.banner || '').slice(0, 120));
   ok('and nothing is asked for after it', r.paths.join(',') === 'aguila,lockedtown', r.paths.join(','));
   ok('and the lockout is remembered, so the next start asks first', !!r.locked, String(r.locked));

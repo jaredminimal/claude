@@ -205,16 +205,17 @@ ok('every photo is the person it belongs to',
    pics.every(p => p.tag === p.nick), pics.filter(p=>p.tag!==p.nick).map(p=>p.nick+'<-'+p.tag).join(',') || 'all matched');
 ok('the profile whose card had no image got no photo, not the page HTML',
    !pics.some(p => p.nick === 'member15'), pics.filter(p=>p.nick==='member15').map(p=>p.tag).join(''));
-const noPicReason = await page.evaluate(async () => {
-  const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
-  const rec = await new Promise(r => { const t = db.transaction('results','readonly').objectStore('results').get('member15'); t.onsuccess = () => r(t.result); });
-  db.close(); return rec && rec.photoReason;
-});
-ok('and the card can say WHY, instead of a silent question mark',
-   !!noPicReason, noPicReason || '(no reason recorded)');
 ok('nobody got the logged-in user’s header avatar',
    !pics.some(p => p.tag === 'HEADER-AVATAR'));
 ok('the CDN refused nothing (the referer was always sent)', served.cdn > 0);
+const picsCounted = await page.evaluate(() => {
+  const l = JSON.parse(localStorage.getItem('asl_req_ledger') || '{}');
+  let n = 0;
+  for (const k of Object.keys(l)) n += (l[k][3] || 0);
+  return n;
+});
+ok('and every picture fetched from the picture servers is counted', picsCounted > 0 && picsCounted >= pics.length,
+   picsCounted + ' counted for ' + pics.length + ' photos saved');
 
 console.log('\n  (requests served so far: ' + served.app + ' to fetlife.com, ' + served.cdn + ' to the CDN)');
 
@@ -304,6 +305,21 @@ await page.evaluate(async () => {
 await showTab(page, 'results');
 await page.evaluate(() => document.getElementById('asl-sort').dispatchEvent(new Event('change')));
 await page.waitForTimeout(600);
+
+// The photo filler only works on cards that are DRAWN (it used to fetch for a
+// list nobody was looking at), so the one profile with no picture is tried
+// now that the Results list is on screen.
+let noPicReason = null;
+for (let i = 0; i < 80 && !noPicReason; i++) {
+  noPicReason = await page.evaluate(async () => {
+    const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
+    const rec = await new Promise(r => { const t = db.transaction('results','readonly').objectStore('results').get('member15'); t.onsuccess = () => r(t.result); });
+    db.close(); return rec && rec.photoReason;
+  });
+  if (!noPicReason) await page.waitForTimeout(500);
+}
+ok('the card of the profile with no picture can say WHY, instead of a silent question mark',
+   !!noPicReason, noPicReason || '(no reason recorded)');
 
 const opts = await page.$$eval('#asl-batch option', os => os.map(o => ({v:o.value,t:o.textContent})));
 ok('the Search dropdown lists both searches, newest first',

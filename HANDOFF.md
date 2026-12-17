@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.21.0**, working tree clean and pushed.
+script version **9.21.1**, working tree clean and pushed.
 
 ---
 
@@ -900,6 +900,117 @@ asked for again, the answer is no until the ledger has shown a long clean run.
 Do not build anything whose purpose is to make the requests harder for FetLife
 to recognise - that is a different thing from sending fewer of them, and it is
 not something to help with.
+
+---
+
+### 7.21 The brake audited, and what it missed (v9.21.1, 2026-12-17)
+
+The user asked "how can you triple check we're good here". Two readings of
+9.21.0 were done: one by the session that wrote it, one by a separate agent
+given the code and the five guarantees and told to assume they were false.
+The second found things the first had not. **Do this again before trusting any
+future change to the brake: the author's read is not enough.** Everything
+below was reproduced at the mock's network layer, and each fix has a check in
+`tests/brake-edges.test.mjs` (26 checks, 22 of which fail on 9.21.0;
+`ASL_SCRIPT=<old copy>` shows it).
+
+What 9.21.0 got wrong:
+
+- **Page changes were outside the brake altogether.** `queueGo`, the paging
+  timer and the back/forward reload navigated with no hold check, no count, no
+  ceiling, no pace. A run through small towns is nothing BUT page loads: about
+  880 an hour in the reviewer's run, none counted, and it finished all twelve
+  places with the ceilings set to five. Now every page change goes through
+  `goTo(url, still)`: refused in a hold, waits for room, takes a slot in the
+  shared pace, counted as `crawl`.
+- **A wall the script could not read was walked into.** Every place landing on
+  another page (signed out, a block worded differently) was logged as "did not
+  open" and the run went on to the next, every 3 seconds. Two in a row now
+  ends the run.
+- **One profile could cost five requests.** `fetchActivityRaw` tried all five
+  request shapes on ANY failure, and forgot the working shape on every page
+  load. Twelve deleted profiles: 60 requests. Now another shape is tried only
+  on a 406 or an empty answer, and the shape is remembered
+  (`asl_activity_method`). `photoPipeline` also asked for the profile page of
+  somebody the feed had just said was gone; it no longer does.
+- **"Too many requests" was waited out.** 30 seconds, then on to the next
+  person, for the whole list. A 429 seen anywhere (script request or the
+  page's own) is now one strike: `noteRefusal()`, an hour of nothing.
+  `SOUR_LIMIT` (5) answers in a row of 401/403/5xx/no-answer does the same,
+  because a lockout answered that way cannot be told from one here. The crawl's
+  three refusals also end in that hold.
+- **The lockout reader guessed short.** No "month" or "year"; a label followed
+  by a colon did not match; a page with nothing readable became a ONE HOUR
+  lockout; "1 day" (Rails prints 24 to 42 hours that way, which is where a
+  32-hour lockout lands) got half a day of slack. Now: months and years,
+  `\W*` after labels, three quarters of a day of slack on days, and an
+  unreadable page is `guessed: true` for a day or double the longest lockout
+  on record, whichever is more. A guess can be ended by hand (it is not
+  `locked`); a lockout read off the page cannot. The same lockout seen again
+  never shortens the hold.
+- **A request the brake refused was written down as a new lockout.** `gmFetch`
+  dropped the `held` mark, so `isLockedOut` saw only the stand-in `/locked`
+  address and called `noteLockout('')`. Phantom entries in the history, and
+  the hold rewritten. `held` is passed through now.
+- **The hold lived in one place.** `localStorage` only: wiped by "clear site
+  data" (a natural thing to try when locked out), silently unwritten when
+  full, null when its JSON was cut short. The hold, the lockout list and the
+  ledger are now in three places - the page's storage, Tampermonkey's
+  (`GM_getValue`/`GM_setValue`, newly granted) and the tab's memory - and the
+  newest hold / highest count wins (`getHold`, `readLedger`, `keepWrite`).
+- **The ceilings rested on a meter that might see nothing.** If FetLife's list
+  loads in a way `PerformanceObserver` does not report, `crawl` stayed 0 and a
+  scrolling search had no ceiling. Every load that grew the page now counts
+  for at least one (`crawlSeen`, `asl_blind_loads`, shown in Settings). The
+  observer is `buffered: true` so what a page asked for before the script
+  started is counted too.
+- **The lockout page was read only at script start.** `watchTick` now stands
+  down whenever it appears. `growPage` stops prodding when a hold appears, and
+  prods at most three times per wait (it was every four seconds: about twenty
+  asks into a list that had stopped answering).
+- **Leftover "running" flags started things.** A search or queue still marked
+  active when a hold expired resumed on the next page load. Flags now carry
+  `touched`; older than 15 minutes (`RESUME_MS`) is a leftover and is disarmed.
+  `noteLockout` and `noteRefusal` call `disarm()` themselves.
+- **Photos were fetched for lists nobody saw.** A panel remembered open on its
+  Search tab fetched photos for the hidden Results list. The worker now needs
+  the card to be DRAWN (`getClientRects`), and waits when the ceilings are
+  full. A stored photo that is still a link is not loaded during a hold, and a
+  picture failing while held or offline no longer deletes the stored photo.
+- **Picture downloads** from `*.cdn.fetlife.com` are refused during a hold and
+  counted (fourth ledger cell, shown in Settings). They are still not paced or
+  held to the ceilings: an ordinary page loads dozens of them. UNKNOWN whether
+  FetLife counts them.
+- **`asl_test_hooks` could lift the ceilings in a real browser.** It is read
+  only when `navigator.webdriver` is true.
+- The shared slot was thrown away when more than two minutes ahead (wrong at
+  slow settings); a request queued behind the ceiling was sent after Stop; a
+  request with no answer was recorded as "checked, no activity". All fixed.
+- `aslDebugActivity` (a console helper on the page's window that sent six
+  requests) is gone.
+- Pressing Check Activity while another check was still stopping did nothing,
+  silently, once the old check's last request was waiting on the shared pace.
+  It now waits up to 40 seconds and says so.
+
+Known and NOT fixed - say so if asked:
+
+- **A lockout that arrives while a search is scrolling is not recognised from
+  the list's own requests.** The script does not read what the page's requests
+  get back (patching the page's `fetch` was ruled out). If FetLife answers the
+  list with its lockout page, the search prods up to nine more times, ends
+  "stopped loading more people", and no hold is written until the next thing
+  the script asks, or the next page load, shows the lockout. What FetLife
+  actually sends a list request during a lockout is unknown.
+- Two tabs writing the ledger in the same instant can lose a count. Not
+  reproducible in the suite; small.
+- A computer clock set forward ends a hold early.
+- A guessed lockout can be ended by hand while FetLife's is still running. The
+  first request then meets the lockout and the hold goes back on.
+- The ceilings (150 an hour, 1,000 a day) are still a guess. Nobody outside
+  FetLife knows the limit, and the account has seven lockouts on it.
+
+What to tell the user, unchanged: slower and able to stop is not the same as
+safe. Nothing in 9.18 to 9.21.1 has run on the live site.
 
 ---
 
