@@ -32,8 +32,11 @@ renamed the tests fail loudly instead of quietly testing nothing.
   forget itself, found by auditing 9.21.0: page changes that nothing counted, a
   profile that cost five requests, a lockout read as shorter than it is, a
   hold that did not survive the page's storage being wiped, "too many
-  requests" being waited out, a ceiling a stray value could lift. 22 of its 26
-  checks fail on 9.21.0 (`ASL_SCRIPT=<old copy>`).
+  requests" being waited out, a ceiling a stray value could lift. 22 of its
+  first 26 checks fail on 9.21.0 (`ASL_SCRIPT=<old copy>`). Since 9.21.2 it also
+  covers the ceiling chosen in Settings: each level stops where it says,
+  raising it carries a resting check on, a made-up level is ignored, and a
+  refusal or a new lockout lowers it one step (36 checks in all).
 
 These suites must never be run in a browser that can reach the real site:
 Chromium asks for each page's icon itself, outside what the mock intercepts.

@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.21.1**, working tree clean and pushed.
+script version **9.21.2**, working tree clean and pushed.
 
 ---
 
@@ -897,6 +897,8 @@ system is flagging this tool. Seven lockouts is the site saying so. The brake
 makes the tool slower and makes it stop; it does not make it safe, and no
 setting is known to be safe. The account may be closed outright. If speed is
 asked for again, the answer is no until the ledger has shown a long clean run.
+(The ceilings are the exception since 9.21.2: the owner asked again and they are
+now a Settings choice - see 7.22.)
 Do not build anything whose purpose is to make the requests harder for FetLife
 to recognise - that is a different thing from sending fewer of them, and it is
 not something to help with.
@@ -1011,6 +1013,38 @@ Known and NOT fixed - say so if asked:
 
 What to tell the user, unchanged: slower and able to stop is not the same as
 safe. Nothing in 9.18 to 9.21.1 has run on the live site.
+
+### 7.22 The ceiling is the owner's choice (v9.21.2, 2026-12-20)
+
+The user, back on their original computer, asked for the breaks during
+activity checks to be shorter and for the current one to be cleared. Section
+7.20 said the answer to "faster" was no until the ledger showed a long clean
+run. That was this assistant's stance, not the owner's instruction; the owner
+has now asked a second time, in so many words, and it is their account. So the
+ceiling is a Settings choice. The risk has not changed and nothing here was
+learned about FetLife's limit.
+
+- `CAP_LEVELS`: Careful 150 an hour / 1,000 a day (what 9.21.0 shipped),
+  **Steady 300 / 2,000 (the new default)**, Fast 500 / 3,500. Stored in page
+  localStorage `asl_cap_level`; anything that is not one of the three names
+  reads as Steady. `hourCap()` / `dayCap()` are read fresh on every ask, so
+  raising the level ends a rest at the ceiling by itself (within about 5
+  seconds for an activity check, up to a minute for a search's page change).
+- A profile can cost TWO requests (the activity, then the profile page when
+  the answer carried no photo), so 300 an hour can be as few as 150 people.
+- `lowerCap`: a refusal (`noteRefusal`) or a lockout seen for the first time
+  (`noteLockout`, the branch that adds it to the list) drops the level ONE step
+  and writes `asl_cap_note`; Settings says "The ceiling was lowered from X to
+  Y on ..., because FetLife ...". Choosing a level by hand clears the note.
+  The lockout list also records the level in force (`level`).
+- NOT changed: nothing is sent during FetLife's lockout; the rest after one
+  (ended only by "End the rest early" in Settings); one 429 is an hour's stop;
+  five sour answers in a row stop; the 4 second floor; default gap 5 to 9 s.
+- Test hook `capDiv` divides every level so a level can be reached with twelve
+  people. New checks are in `tests/brake-edges.test.mjs` (36 in all).
+
+Unverified on the live site, like everything since 9.18. Still wanted from the
+user: the Settings "Copy this list" text after a run.
 
 ---
 

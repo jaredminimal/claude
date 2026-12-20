@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.21.1
+// @version        9.21.2
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -76,8 +76,45 @@
     const SLICE_MS = TEST_HOOKS.sliceMs || 600000;
     // Nobody outside FetLife knows its limit. These are set where a person
     // using the site heavily might land, not where a crawler would like to be.
-    const HOUR_CAP = TEST_HOOKS.hourCap || 150;
-    const DAY_CAP = TEST_HOOKS.dayCap || 1000;
+    // 2026-12-20: the owner asked for more room, so the ceiling is a choice
+    // in Settings, read fresh every time it is asked - raising it ends a rest
+    // at the ceiling at once. "Careful" is what 9.21.0 shipped with.
+    const CAP_LEVELS = {
+        careful: { name: 'Careful', hour: 150, day: 1000 },
+        steady: { name: 'Steady', hour: 300, day: 2000 },
+        fast: { name: 'Fast', hour: 500, day: 3500 },
+    };
+    const CAP_ORDER = ['careful', 'steady', 'fast'];
+    const CAP_DEFAULT = 'steady';
+    const CAP_KEY = 'asl_cap_level';
+    const CAP_NOTE_KEY = 'asl_cap_note';
+    const CAP_DIV = TEST_HOOKS.capDiv || 1;
+    // Anything stored that is not one of the three names is not a level.
+    function capLevel() {
+        let v = null;
+        try { v = localStorage.getItem(CAP_KEY); } catch (e) {}
+        return CAP_ORDER.includes(v) ? v : CAP_DEFAULT;
+    }
+    const hourCap = () => TEST_HOOKS.hourCap || Math.round(CAP_LEVELS[capLevel()].hour / CAP_DIV);
+    const dayCap = () => TEST_HOOKS.dayCap || Math.round(CAP_LEVELS[capLevel()].day / CAP_DIV);
+    const capWords = k => CAP_LEVELS[k].name + ' - ' + Math.round(CAP_LEVELS[k].hour / CAP_DIV).toLocaleString('en-US') + ' an hour, ' +
+                          Math.round(CAP_LEVELS[k].day / CAP_DIV).toLocaleString('en-US') + ' a day';
+    function setCapLevel(k) {
+        if (!CAP_ORDER.includes(k)) return;
+        try { localStorage.setItem(CAP_KEY, k); localStorage.removeItem(CAP_NOTE_KEY); } catch (e) {}
+    }
+    // FetLife refusing or locking out is the one piece of evidence there is
+    // about its limit: whatever level was chosen, it was too much. One step
+    // down, and Settings says so; the owner can put it back.
+    function lowerCap(why) {
+        const from = capLevel();
+        const i = CAP_ORDER.indexOf(from);
+        if (i <= 0) return;
+        try {
+            localStorage.setItem(CAP_KEY, CAP_ORDER[i - 1]);
+            localStorage.setItem(CAP_NOTE_KEY, JSON.stringify({ at: Date.now(), from, to: CAP_ORDER[i - 1], why }));
+        } catch (e) {}
+    }
     // The least time between two requests, whatever the Settings boxes say.
     const GAP_FLOOR_MS = TEST_HOOKS.gapFloorMs != null ? TEST_HOOKS.gapFloorMs : 4000;
     // After a lockout ends, nothing is sent for at least this long - or for as
@@ -662,7 +699,7 @@
                     <div class="sec">Step 4: Speed &amp; Limits</div>
                     <label class="fl">Pause between loads: <span id="asl-dl">4</span>s</label>
                     <input type="range" id="asl-spd" min="3" max="20" value="4" step="0.5">
-                    <p style="font-size:11px;color:#c66;margin:-4px 0 8px">FetLife has locked this account out seven times (to 17 Dec 2026), the last four inside a day. The tool now stops itself at ${HOUR_CAP} requests an hour and ${DAY_CAP} a day and rests after any lockout. Slower is safer; nobody outside FetLife knows the real limit.</p>
+                    <p style="font-size:11px;color:#c66;margin:-4px 0 8px">FetLife has locked this account out seven times (to 17 Dec 2026), the last four inside a day. The tool stops itself at an hourly and a daily ceiling (chosen in Settings) and rests after any lockout. Slower is safer; nobody outside FetLife knows the real limit.</p>
                     <label class="fl">How many loads to crawl</label>
                     <input type="number" id="asl-mp" min="1" max="5000" value="500">
                     <p style="font-size:11px;color:#999;margin:-6px 0 6px">FetLife loads more people as you scroll. One load is roughly 20 profiles, so 50 loads is about 1,000 people. The page keeps everything on screen, so very large numbers make the tab slow.</p>
@@ -769,7 +806,12 @@
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
                     <div class="sec">Requests, lockouts and rests</div>
-                    <p style="font-size:12px;color:#999;margin:0 0 6px">This tool counts everything it sends to FetLife and stops by itself at ${HOUR_CAP} in an hour and ${DAY_CAP} in a day, then carries on when there is room. After a lockout it sends nothing until the lockout has ended and it has rested at least as long again.</p>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">This tool counts everything it sends to FetLife and stops by itself at the ceiling chosen here, then carries on when there is room. After a lockout it sends nothing until the lockout has ended and it has rested at least as long again.</p>
+                    <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px">
+                        <label class="fl" style="margin:0;white-space:nowrap">Ceiling</label>
+                        <select id="asl-cap-level" style="margin:0">${CAP_ORDER.map(k => `<option value="${k}">${capWords(k)}</option>`).join('')}</select>
+                    </div>
+                    <p style="font-size:11px;color:#c66;margin:0 0 6px">A higher ceiling means fewer and shorter rests, and more sent to FetLife before the tool stops itself. Nobody outside FetLife knows where its limit is. If FetLife refuses or locks the account out, the ceiling drops one step by itself. Raising it here ends a rest at the ceiling within a few seconds (up to a minute for a search); it does not end a rest after a lockout.</p>
                     <div id="asl-brake" style="font-size:12px;color:#9ab;white-space:pre-wrap"></div>
                     <button class="asl-b" id="asl-brake-release" style="display:none;background:#853;color:#fff">End the rest early</button>
                     <div class="sec">Follows and messages</div>
@@ -832,6 +874,11 @@
         document.getElementById('asl-clear').addEventListener('click', clearResults);
         document.getElementById('asl-shapes-copy').addEventListener('click', copyShapes);
         document.getElementById('asl-brake-release').addEventListener('click', releaseHold);
+        document.getElementById('asl-cap-level').addEventListener('change', function() {
+            setCapLevel(this.value);
+            renderBrake();
+            if (!holdNow() && budgetWaitMs() === 0) setStatus('Ceiling set to ' + capWords(capLevel()) + '.');
+        });
         renderShapes();
         renderWatch();
         renderBrake();
@@ -2456,7 +2503,7 @@
         const now = Date.now();
         const l = readLedger();
         let wait = 0;
-        for (const [ms, cap] of [[HOUR_MS, HOUR_CAP], [DAY_MS, DAY_CAP]]) {
+        for (const [ms, cap] of [[HOUR_MS, hourCap()], [DAY_MS, dayCap()]]) {
             if (ledgerCount(ms) < cap) continue;
             const from = Math.floor((now - ms) / SLICE_MS);
             const live = Object.keys(l).map(Number).filter(k => k >= from && ((l[k][0] || 0) + (l[k][1] || 0)) > 0);
@@ -2470,9 +2517,10 @@
     function budgetText(wait) {
         const hour = ledgerCount(HOUR_MS), day = ledgerCount(DAY_MS);
         return 'Resting until about ' + clock(Date.now() + wait) + ': ' +
-            (day >= DAY_CAP ? day + ' requests in the last day, and ' + DAY_CAP + ' a day'
-                            : hour + ' requests in the last hour, and ' + HOUR_CAP + ' an hour') +
-            ' is the most this tool will send. It carries on by itself.';
+            (day >= dayCap() ? day + ' requests in the last day, and ' + dayCap() + ' a day'
+                             : hour + ' requests in the last hour, and ' + hourCap() + ' an hour') +
+            ' is the most this tool will send. It carries on by itself.' +
+            (capLevel() !== 'fast' && !TEST_HOOKS.hourCap ? ' The ceiling can be raised in Settings.' : '');
     }
 
     // ---- lockouts, and the rest after one ---------------------------------
@@ -2584,8 +2632,11 @@
         disarm();
         const known = all.find(x => !x.refused && ((n && x.n === n) || (!n && Math.abs(x.endsAt - endsAt) < 3600000)));
         if (known) { known.endsAt = endsAt; known.lastSeen = now; }
-        else all.push({ n, lengthMs, endsAt, firstSeen: now, lastSeen: now,
-                        hourBefore: ledgerCount(HOUR_MS), dayBefore: ledgerCount(DAY_MS) });
+        else {
+            all.push({ n, lengthMs, endsAt, firstSeen: now, lastSeen: now, level: capLevel(),
+                       hourBefore: ledgerCount(HOUR_MS), dayBefore: ledgerCount(DAY_MS) });
+            lowerCap('lockout');
+        }
         keepWrite(LOCKOUTS_KEY, all.slice(-20));
     }
     // FetLife said "too many requests" (HTTP 429) to something - this script's
@@ -2598,8 +2649,9 @@
         writeHold({ n: 0, lengthMs: 0, endsAt: now, until: now + REFUSAL_REST_MS, seenAt: now, released: false, refused: true, why: why || '' });
         disarm();
         const all = keepRead(LOCKOUTS_KEY) || [];
-        all.push({ refused: true, why: why || '', n: 0, lengthMs: 0, endsAt: now, firstSeen: now, lastSeen: now,
+        all.push({ refused: true, why: why || '', n: 0, lengthMs: 0, endsAt: now, firstSeen: now, lastSeen: now, level: capLevel(),
                    hourBefore: ledgerCount(HOUR_MS), dayBefore: ledgerCount(DAY_MS) });
+        lowerCap('refused');
         keepWrite(LOCKOUTS_KEY, all.slice(-20));
         setStatus(holdText(holdNow()));
         renderBrake();
@@ -2620,8 +2672,15 @@
     }
     function brakeLines() {
         const lines = [];
-        lines.push('Sent to FetLife by this tool: ' + ledgerCount(HOUR_MS) + ' in the last hour (it stops at ' + HOUR_CAP +
-            '), ' + ledgerCount(DAY_MS) + ' in the last day (it stops at ' + DAY_CAP + ').');
+        lines.push('Sent to FetLife by this tool: ' + ledgerCount(HOUR_MS) + ' in the last hour (it stops at ' + hourCap() +
+            '), ' + ledgerCount(DAY_MS) + ' in the last day (it stops at ' + dayCap() + ').');
+        lines.push('Ceiling: ' + CAP_LEVELS[capLevel()].name + '.');
+        let note = null;
+        try { note = JSON.parse(localStorage.getItem(CAP_NOTE_KEY) || 'null'); } catch (e) {}
+        if (plainObject(note) && CAP_LEVELS[note.from] && CAP_LEVELS[note.to]) {
+            lines.push('The ceiling was lowered from ' + CAP_LEVELS[note.from].name + ' to ' + CAP_LEVELS[note.to].name + ' on ' + clock(note.at) +
+                ', because FetLife ' + (note.why === 'lockout' ? 'locked the account out' : 'refused a request') + '.');
+        }
         const others = ledgerCount(DAY_MS, true) - ledgerCount(DAY_MS);
         if (others) lines.push('FetLife\'s own pages sent ' + others + ' more in the last day while you browsed.');
         const h = holdNow();
@@ -2633,7 +2692,7 @@
         for (const x of (keepRead(LOCKOUTS_KEY) || []).slice(-6)) {
             lines.push((x.refused ? (x.why === 'streak' ? 'Refused (several in a row)' : 'Refused ("too many requests")') : 'Lockout') + (x.n ? ' ' + x.n : '') + (x.lengthMs ? ', ' + Math.round(x.lengthMs / 360000) / 10 + ' hours' : '') +
                 ', first seen ' + clock(x.firstSeen) + '. This tool had sent ' + x.hourBefore + ' in the hour before it and ' +
-                x.dayBefore + ' in the day before.');
+                x.dayBefore + ' in the day before' + (CAP_LEVELS[x.level] ? ', with the ceiling on ' + CAP_LEVELS[x.level].name : '') + '.');
         }
         return lines;
     }
@@ -2645,6 +2704,8 @@
         box.textContent = brakeLines().join('\n');
         const btn = document.getElementById('asl-brake-release');
         if (btn) btn.style.display = (h && !h.locked) ? 'block' : 'none';
+        const lvl = document.getElementById('asl-cap-level');
+        if (lvl && document.activeElement !== lvl && lvl.value !== capLevel()) lvl.value = capLevel();
     }
     // THE REQUEST METER. A "load" is this script's idea; a request is what
     // FetLife counts. Every request to fetlife.com is logged here - the page's

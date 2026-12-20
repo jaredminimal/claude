@@ -130,8 +130,8 @@ console.log('\nNOTHING IN THE PAGE CAN LIFT A CEILING IN AN ORDINARY CHROME');
   const page = await w.open(false);
   ok('(this browser looks like an ordinary one)', await page.evaluate(() => navigator.webdriver) === false);
   const s = await settingsText(page);
-  ok('a "lift the ceilings" value left in the page\'s storage is ignored: still 150 an hour and 1,000 a day',
-     /it stops at 150\b/.test(s.brake) && /it stops at 1000\b/.test(s.brake), s.brake);
+  ok('a "lift the ceilings" value left in the page\'s storage is ignored: the ceiling is the Steady one, 300 an hour and 2,000 a day',
+     /it stops at 300\b/.test(s.brake) && /it stops at 2000\b/.test(s.brake) && /Ceiling: Steady\./.test(s.brake), s.brake);
   await plain.close();
 }
 
@@ -226,6 +226,10 @@ console.log('\n"TOO MANY REQUESTS" IS ONE STRIKE');
   const s = await settingsText(page);
   ok('Settings records it, with what had been sent before it',
      /Refused \("too many requests"\)/.test(s.brake) && s.release === 'block', s.brake);
+  ok('and the ceiling has dropped a step by itself, which Settings says',
+     await page.evaluate(() => localStorage.getItem('asl_cap_level')) === 'careful' &&
+     /lowered from Steady to Careful .*refused a request/.test(s.brake) && /it stops at 150\b/.test(s.brake) &&
+     await page.evaluate(() => document.getElementById('asl-cap-level').value) === 'careful', s.brake);
   // Another tab opened during the hour.
   const other = await w.open();
   await other.waitForTimeout(2500);
@@ -320,6 +324,57 @@ console.log('\nTHE LOCKOUT PAGE, NOTICED HOWEVER LATE IT APPEARS');
   await w.panel(page, true);
   await page.waitForTimeout(2500);
   ok('and opening the panel on it sends nothing', w.sent.length === 0, w.sent.map(x => x.path).join(', '));
+  await w.ctx.close();
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nTHE CEILING IS A CHOICE IN SETTINGS, AND RAISING IT ENDS THE REST');
+{
+  // Every level a twentieth of its size, so each can be reached with twelve
+  // people: Careful 8 an hour, Steady 15, Fast 25. Each person here costs two
+  // requests - the activity, then the profile page for a photo.
+  const w = await makeWorld(browser, { capDiv: 20 });
+  const page = await w.open(false);
+  await w.seed(page);
+  await page.evaluate(() => localStorage.setItem('asl_cap_level', 'careful'));
+  await page.reload();
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await w.panel(page, false);
+  w.sent.length = 0;
+  await page.evaluate(() => document.getElementById('asl-check-activity').click());
+  await page.waitForTimeout(4000);
+  ok('on Careful a check of twelve people sends eight requests and rests', w.sent.length === 8, w.sent.length + ' sent');
+  ok('saying where the ceiling can be changed', /Resting until about .*8 requests in the last hour, and 8 an hour is the most.*raised in Settings/.test(await statusOf(page)),
+     await statusOf(page));
+  const choose = k => page.evaluate(v => { const el = document.getElementById('asl-cap-level'); el.value = v; el.dispatchEvent(new Event('change')); }, k);
+  await choose('steady');
+  await page.waitForTimeout(4000);
+  ok('choosing Steady carries the same check on at once, to fifteen and no further', w.sent.length === 15, w.sent.length + ' sent');
+  await choose('fast');
+  const until = Date.now() + 15000;
+  while (Date.now() < until && w.sent.length < 24) await page.waitForTimeout(300);
+  await page.waitForTimeout(1500);
+  ok('choosing Fast lets it finish: twelve people, activity and photo page each', w.sent.length === 24 && w.sent.filter(x => /activity/.test(x.path)).length === 12, w.sent.map(x => x.path).join(' '));
+  let s = await settingsText(page);
+  ok('Settings names the level and its ceiling', /it stops at 25\b/.test(s.brake) && /Ceiling: Fast\./.test(s.brake), s.brake);
+  await page.evaluate(() => localStorage.setItem('asl_cap_level', 'unlimited'));
+  s = await settingsText(page);
+  ok('a level that is not one of the three is not a level: back to Steady', /it stops at 15\b/.test(s.brake) && /Ceiling: Steady\./.test(s.brake), s.brake);
+  // A lockout seen for the first time takes the ceiling down a step.
+  await page.evaluate(() => localStorage.setItem('asl_cap_level', 'fast'));
+  w.locked = SEVENTH;
+  await page.reload();
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await page.waitForTimeout(800);
+  ok('a new lockout lowers the ceiling one step', await page.evaluate(() => localStorage.getItem('asl_cap_level')) === 'steady',
+     await page.evaluate(() => localStorage.getItem('asl_cap_level')));
+  await page.reload();
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await page.waitForTimeout(800);
+  ok('and the same lockout seen again does not lower it twice', await page.evaluate(() => localStorage.getItem('asl_cap_level')) === 'steady',
+     await page.evaluate(() => localStorage.getItem('asl_cap_level')));
+  s = await settingsText(page);
+  ok('Settings says it was lowered and why', /lowered from Fast to Steady .*locked the account out/.test(s.brake), s.brake);
   await w.ctx.close();
 }
 
