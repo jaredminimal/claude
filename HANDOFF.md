@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.21.2**, working tree clean and pushed.
+script version **9.22.0**, working tree clean and pushed.
 
 ---
 
@@ -1045,6 +1045,29 @@ learned about FetLife's limit.
 
 Unverified on the live site, like everything since 9.18. Still wanted from the
 user: the Settings "Copy this list" text after a run.
+
+### 7.23 A search says where everybody went (v9.22.0, 2026-12-21)
+
+The user, on the original computer with its old library, searched Scottsdale
+and got "2 new", and took it for a fault. The tool could not say otherwise: it
+reported only "scanned" and "new". A person is not new for one of three
+reasons and each needs a different answer - already in the results (nothing
+wrong), found before and cleared since (still on the seen list, so never shown
+again: `clearResults` keeps the seen list), or not what was asked for (often
+the "Location contains" box left on another town).
+
+- `filterMiss(p, params)` names the test a person failed (`age`, `gender`,
+  `role`, `place`); `matchesFilter` is its negation.
+- `harvestCards` tallies everyone it counts into `s.tally` (`had`, `seen`, and
+  the four misses). `tallyText` words it: "Of 1,240 people looked at: 2 new;
+  310 already in your results from an earlier search; ...". No names in it.
+- Shown in the end banner and status, per place and summed for a run through
+  the places, kept in localStorage `asl_last_search` and drawn under the
+  Search tab's status (`#asl-last-search`), and added to "Copy this list".
+- NOT known: which of the three it was for the Scottsdale search. That needs
+  the line from a search run on 9.22.0. A search that ended early is a fourth
+  possibility and the same line says why it ended.
+- Checks: five new ones at the end of `tests/pagination.test.mjs` (62 in all).
 
 ---
 

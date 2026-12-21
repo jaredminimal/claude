@@ -527,6 +527,68 @@ async function runPlaces(names) {
   ok('and the lockout is remembered, so the next start asks first', !!r.locked, String(r.locked));
 }
 
+// ---------------------------------------------------------------------------
+console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
+{
+  // "It searched the whole town and found 2 new" has three different causes -
+  // already in the results, cleared earlier but still on the seen list, or not
+  // what was asked for - and the end message used to name none of them.
+  MODE = 'counted'; served = [];
+  const ctx = await freshContext();
+  const page = await ctx.newPage();
+  const search = async (amin, amax) => {
+    await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+    await page.waitForSelector('#asl-btn', { timeout: 15000 });
+    await page.evaluate(([lo, hi]) => {
+      localStorage.removeItem('asl_search_state');
+      document.getElementById('asl').classList.add('open');
+      document.getElementById('asl-spd').value = '1';
+      document.getElementById('asl-mp').value = '500';
+      document.getElementById('asl-activity').value = '0';
+      document.getElementById('asl-amin').value = String(lo);
+      document.getElementById('asl-amax').value = String(hi);
+      document.querySelectorAll('#asl-g input').forEach(c => { c.checked = true; });
+      document.getElementById('asl-go').click();
+    }, [amin, amax]);
+    const until = Date.now() + 120000;
+    let st = null;
+    while (Date.now() < until) {
+      st = await page.evaluate(() => {
+        const s = (() => { try { return JSON.parse(localStorage.getItem('asl_search_state') || '{}'); } catch (e) { return {}; } })();
+        const b = document.getElementById('asl-crawl-banner');
+        return { active: !!s.active, started: s.scanned > 0, banner: b ? b.textContent : '',
+                 last: (document.getElementById('asl-last-search') || {}).textContent || '' };
+      }).catch(() => null);
+      if (st && !st.active && /Search finished/.test(st.banner)) break;
+      await page.waitForTimeout(600);
+    }
+    return st || { banner: '', last: '' };
+  };
+  const first = await search(18, 200);
+  const m = first.banner.match(/Of (\d+) people looked at: (\d+) new/);
+  const S = m ? +m[1] : -1, A = m ? +m[2] : -1;
+  ok('a first search says how many it looked at and how many were new', S > 0 && A > 0 && !/already in your results/.test(first.banner),
+     first.banner.slice(0, 200));
+  const again = await search(18, 200);
+  ok('the same search again finds nobody new, and says they are already in the results',
+     new RegExp('Of ' + S + ' people looked at: 0 new; ' + A + ' already in your results').test(again.banner), again.banner.slice(0, 220));
+  ok('and the Search tab keeps that line after the banner is gone', /^Last search/.test(again.last) && /0 new; \d+ already in your results/.test(again.last),
+     again.last.slice(0, 200));
+  // Results cleared, the seen list kept - what "Clear results" does.
+  await page.evaluate(async () => {
+    const db = await new Promise(r => { const q = indexedDB.open('asl_search_db'); q.onsuccess = () => r(q.result); });
+    const tx = db.transaction('results', 'readwrite'); tx.objectStore('results').clear();
+    await new Promise(r => { tx.oncomplete = r; }); db.close();
+  });
+  const cleared = await search(18, 200);
+  ok('after the results are cleared it says they were found before and are still on the seen list',
+     new RegExp('0 new; ' + A + ' found before and since cleared or removed').test(cleared.banner), cleared.banner.slice(0, 220));
+  const narrow = await search(99, 99);
+  ok('and people who are not what was asked for are counted by which thing ruled them out',
+     new RegExp('0 new; ' + S + ' not what you asked for \\(' + S + ' by age\\)').test(narrow.banner), narrow.banner.slice(0, 220));
+  await ctx.close();
+}
+
 await browser.close();
 console.log('\n' + (fails ? fails + ' of ' + checks + ' FAILED' : 'All ' + checks + ' pagination checks passed.'));
 process.exitCode = fails ? 1 : 0;

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.21.2
+// @version        9.22.0
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -705,6 +705,7 @@
                     <p style="font-size:11px;color:#999;margin:-6px 0 6px">FetLife loads more people as you scroll. One load is roughly 20 profiles, so 50 loads is about 1,000 people. The page keeps everything on screen, so very large numbers make the tab slow.</p>
                     <button class="asl-b" id="asl-go">Start Search</button>
                     <div id="asl-status"></div>
+                    <div id="asl-last-search" style="font-size:11px;color:#9ab;margin-top:6px;line-height:1.5"></div>
                     <div class="sec">Or: search many places in a row</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">Tick places and it searches each one's Kinksters list to the end, one after another, with the filters above, until every place is done or you press Stop Search. You do not need to open the pages yourself. Activity is checked once, at the end. The places are in order of distance from Phoenix, nearest first, and are searched in that order.</p>
                     <div class="sh" id="asl-ph"></div>
@@ -882,6 +883,7 @@
         renderShapes();
         renderWatch();
         renderBrake();
+        renderLastSearch();
         // Explicitly true. This used to be wired straight to the function, so
         // the click event arrived as `refreshAvatars` and was truthy by
         // accident - which is why every run was quietly fetching photos too,
@@ -1177,6 +1179,7 @@
             log.innerHTML = done.length
                 ? '<div style="color:#888">Last run through the places:</div>' + done.map(d =>
                     `<div${d.short ? ' style="color:#d96"' : ''}>${esc(d.name)}: ${d.scanned} scanned, ${d.matches} new` +
+                    (d.tally && d.tally.had ? `, ${d.tally.had} already had` : '') +
                     ` \u00b7 ${esc(String(d.why).slice(0, 110))}</div>`).join('')
                 : '';
         }
@@ -1313,7 +1316,7 @@
         const q = getQueue();
         if (!q || !q.active) return false;
         const place = q.places[q.index] || { name: s.placeName || '?' };
-        q.done.push({ name: place.name, scanned: s.scanned || 0, matches: s.added || 0,
+        q.done.push({ name: place.name, scanned: s.scanned || 0, matches: s.added || 0, tally: s.tally || {},
                       why: why || 'finished', short: !!short });
         q.shortRun = short ? (q.shortRun || 0) + 1 : 0;
         if (q.shortRun >= 3) {
@@ -1362,8 +1365,10 @@
         const scanned = q.done.reduce((n, d) => n + (d.scanned || 0), 0);
         const matches = q.done.reduce((n, d) => n + (d.matches || 0), 0);
         const shorts = q.done.filter(d => d.short).length;
+        const tally = q.done.reduce((t, d) => addTally(t, d.tally), {});
+        rememberSearch({ place: q.places.length + ' places', scanned, added: matches, tally, why: '' });
         const msg = 'All ' + q.places.length + ' places searched: ' + scanned + ' people scanned, ' +
-            matches + ' new matches.' + (shorts ? ' ' + shorts + ' list' + (shorts === 1 ? '' : 's') +
+            matches + ' new matches. ' + tallyText(scanned, matches, tally) + (shorts ? ' ' + shorts + ' list' + (shorts === 1 ? '' : 's') +
             ' ended early - they are marked in the list on the Search tab.' : '');
         endBanner(msg, '#357');
         setStatus(msg);
@@ -1501,7 +1506,13 @@
         let idx = 0;
         for (const p of profiles) {
             if (countScanned !== false) s.scanned++;
-            if (matchesFilter(p, s.params) && !existing.has(p.nickname) && !seen.has(p.nickname)) {
+            const miss = filterMiss(p, s.params);
+            if (countScanned !== false && (miss || existing.has(p.nickname) || seen.has(p.nickname))) {
+                const t = s.tally || (s.tally = {});
+                const k = miss || (existing.has(p.nickname) ? 'had' : 'seen');
+                t[k] = (t[k] || 0) + 1;
+            }
+            if (!miss && !existing.has(p.nickname) && !seen.has(p.nickname)) {
                 p.batch = s.batch;
                 p.batchPages = s.startPage + '-' + s.endPage;
                 p.foundAt = now + idx++;   // preserve the order they appeared in
@@ -2067,7 +2078,8 @@
         prog.lastPageCrawled = pageNum;
         saveProgress(prog);
         if (s.fromQueue && queueAdvance(s, why, short)) return;
-        if (why) endBanner('Search finished: ' + why + ' ' + s.scanned + ' people scanned.', '#357');
+        rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {}, why: why || '' });
+        if (why) endBanner('Search finished: ' + why + ' ' + tallyText(s.scanned, s.added, s.tally), '#357');
         else removeCrawlBanner();
         onPhase1Complete(s);
     }
@@ -2102,11 +2114,11 @@
 
         if (activityDays > 0 && totalCount > 0) {
             setStatus('Search finished' + (s.finishWhy ? ': ' + s.finishWhy : '.') + ' ' + totalCount +
-                      ' matches from ' + s.scanned + ' scanned. Starting activity check...');
+                      ' matches in all. ' + tallyText(s.scanned, s.added, s.tally) + ' Starting activity check...');
             await loadAndDisplayResults();
             setTimeout(() => startActivityCheck(), 1500);
         } else {
-            setStatus('Done! ' + totalCount + ' matches from ' + s.scanned + ' profiles scanned.' +
+            setStatus('Done! ' + totalCount + ' matches in all. ' + tallyText(s.scanned, s.added, s.tally) +
                       (s.finishWhy ? ' Search finished: ' + s.finishWhy : ''));
             await loadAndDisplayResults();
         }
@@ -2835,6 +2847,7 @@
         }
         lines.push('', 'Requests, lockouts and rests');
         brakeLines().forEach(l => lines.push(l));
+        if (lastSearchText()) lines.push('', lastSearchText());
         lines.push('', 'Follows and messages');
         watchSummary(false).forEach(l => lines.push(l));
         return lines.join('\n');
@@ -4440,13 +4453,17 @@
     // =====================
     // MATCHING
     // =====================
-    function matchesFilter(p, params) {
-        if (p.age === null) return false;
-        if (p.age < params.ageMin || p.age > params.ageMax) return false;
+    // Which of the four things asked for a person does not fit; '' when they
+    // fit them all. (It used to answer only yes or no, so a search that found
+    // two new people out of a whole town could not say what happened to the
+    // rest - 2026-12-21.)
+    function filterMiss(p, params) {
+        if (p.age === null) return 'age';
+        if (p.age < params.ageMin || p.age > params.ageMax) return 'age';
 
         if (params.genders.length > 0 && params.genders.length < GENDERS.length) {
-            if (!p.genderCode) return false;
-            if (!params.genders.includes(p.genderCode)) return false;
+            if (!p.genderCode) return 'gender';
+            if (!params.genders.includes(p.genderCode)) return 'gender';
         }
 
         if (params.roleFilterEnabled && params.roles.length > 0 && params.roles.length < ROLES.length) {
@@ -4456,12 +4473,50 @@
                 const s = sr.toLowerCase();
                 return r === s || r.includes(s) || s.includes(r);
             });
-            if (!match) return false;
+            if (!match) return 'role';
         }
 
-        if (params.locFilter && !(p.location || '').toLowerCase().includes(params.locFilter)) return false;
+        if (params.locFilter && !(p.location || '').toLowerCase().includes(params.locFilter)) return 'place';
 
-        return true;
+        return '';
+    }
+    const matchesFilter = (p, params) => !filterMiss(p, params);
+    // Where everybody a search looked at went. No names, so it can be pasted.
+    function tallyText(scanned, added, t) {
+        t = t || {};
+        const n = x => (x || 0).toLocaleString('en-US');
+        const bits = [n(added) + ' new'];
+        if (t.had) bits.push(n(t.had) + ' already in your results from an earlier search');
+        if (t.seen) bits.push(n(t.seen) + ' found before and since cleared or removed (still on the already-seen list)');
+        const why = [];
+        if (t.age) why.push(n(t.age) + ' by age');
+        if (t.gender) why.push(n(t.gender) + ' by sex');
+        if (t.role) why.push(n(t.role) + ' by role');
+        if (t.place) why.push(n(t.place) + ' by the "Location contains" box');
+        const miss = (t.age || 0) + (t.gender || 0) + (t.role || 0) + (t.place || 0);
+        if (miss) bits.push(n(miss) + ' not what you asked for (' + why.join(', ') + ')');
+        return 'Of ' + n(scanned) + ' people looked at: ' + bits.join('; ') + '.';
+    }
+    function addTally(a, b) {
+        const out = Object.assign({}, a || {});
+        for (const k of Object.keys(b || {})) out[k] = (out[k] || 0) + (b[k] || 0);
+        return out;
+    }
+    const LAST_SEARCH_KEY = 'asl_last_search';
+    function rememberSearch(x) {
+        try { localStorage.setItem(LAST_SEARCH_KEY, JSON.stringify(Object.assign({ at: Date.now() }, x))); } catch (e) {}
+        renderLastSearch();
+    }
+    function lastSearchText() {
+        let x = null;
+        try { x = JSON.parse(localStorage.getItem(LAST_SEARCH_KEY) || 'null'); } catch (e) {}
+        if (!plainObject(x) || !x.at) return '';
+        return 'Last search' + (x.place ? ' (' + x.place + ')' : '') + ', ' + clock(x.at) + '. ' +
+            tallyText(x.scanned, x.added, x.tally) + (x.why ? ' It ended because ' + x.why : '');
+    }
+    function renderLastSearch() {
+        const el = document.getElementById('asl-last-search');
+        if (el) el.textContent = lastSearchText();
     }
 
     // =====================
