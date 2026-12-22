@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.22.0**, working tree clean and pushed.
+script version **9.22.1**, working tree clean and pushed.
 
 ---
 
@@ -1068,6 +1068,52 @@ the "Location contains" box left on another town).
   the line from a search run on 9.22.0. A search that ended early is a fourth
   possibility and the same line says why it ended.
 - Checks: five new ones at the end of `tests/pagination.test.mjs` (62 in all).
+
+### 7.24 The reason, on each card and while it runs (v9.22.1, 2026-12-22)
+
+Next report: 1,160 people in Glendale and none new, "something's not
+working". 9.22.0 could not have settled it: the line only appeared when a
+search ENDED by itself, never while it ran and never when it was stopped by
+hand. The cause is still not known from here. What is now on screen:
+
+- Every card in FetLife's own list is tagged as the search reads it
+  (`tagCard`: two attributes and a `::after` rule, nothing added inside the
+  card): "NEW - added", "already in your results", "found before, since
+  cleared", "age 52 - you asked for 25 to 40", "sex M - not one you ticked",
+  "no age shown", and so on. The user can check any one of them by eye.
+- The running banner carries the same tally (`updateCrawlBanner`), and a
+  search stopped by hand or halted leaves its line too (`stopCrawl`,
+  `haltCrawl`).
+- `noage` is split from `age`: a card whose age could not be READ is the sign
+  that FetLife changed the card, and the first such card's text (name
+  replaced) is kept as `sample` and goes into the copy.
+- Settings (above "Requests, lockouts and rests") says how many people the
+  results hold and how many MORE every search passes over without their being
+  in the results (cleared, removed, or imported with "Import CSV for Dedup"),
+  with "Let those people be found again" (`forgetSeenOnly`), which takes those
+  names off the seen list. No request is sent by any of this.
+- A hidden element carrying `data-member-card` is counted as a person looked
+  at (the mock's decoy card shows it: "all 24 people. Of 25 looked at"). Left
+  alone; it now lands in "no age the tool could read".
+
+**A real fault found while looking, and fixed.** The user then said what the
+measure was: a whole city normally turns up 30 to 40 new people on this
+computer and turned up one. The scrolling search (`runCrawl`) marked a card
+`taken` the instant it was in the page and read it once. A card whose frame
+is in the page before its age, sex and role are filled in reads as "no age",
+fails the filter, and is never looked at again. On a mock list that fills
+cards in 1.5 seconds late the old code stored 8 of 24 people; the new code
+stores all 24. Now: nothing on the page is read until every drawn card can be
+read or has had `READY_WAIT_MS` (6 seconds, test hook `readyWaitMs`); the
+number saved by waiting is in the tally as `late` and printed ("N of them
+could only be read after FetLife finished drawing their card"). Whether this
+IS what happened on the user's old, slower computer is NOT known - FetLife
+cannot be reached from here. If the next search prints a `late` count, it was.
+
+The other explanation, also unconfirmed: this computer's library already holds
+the people at the top of those lists. On the temporary computer the library was
+empty, so every search there found hundreds - which is what "not possible"
+is being measured against.
 
 ---
 

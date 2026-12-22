@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.22.0
+// @version        9.22.1
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -125,6 +125,12 @@
     // One of those, seen anywhere, and nothing is sent for this long.
     const REFUSAL_REST_MS = TEST_HOOKS.refusalRestMs || 3600000;
     const BLIND_KEY = 'asl_blind_loads';
+    // A card on the list is read ONCE. FetLife draws a card's frame and fills
+    // in the age, sex and role a moment later - longer on a slow computer -
+    // and a card read in between has no age, so its person was passed over
+    // for good (found 2026-12-22, after "a whole city and one new person").
+    // A card that cannot be read yet is given this long to finish.
+    const READY_WAIT_MS = TEST_HOOKS.readyWaitMs != null ? TEST_HOOKS.readyWaitMs : 6000;
     const SENT_KEY = 'asl_last_sent';
     // Answers that are not about the one person asked for - "not allowed",
     // "server error", no answer - this many in a row, and the tool stops as it
@@ -601,6 +607,11 @@
         #asl-tabs button.on{background:#c22;color:#fff;border-color:#c22}
         .asl-tab{display:none}.asl-tab.on{display:block}
         #asl input[type=range]{width:100%;accent-color:#c22;margin-bottom:8px}
+        [data-asl-tag]{outline:2px solid #778;outline-offset:-2px}
+        [data-asl-tag]::after{content:attr(data-asl-tag);position:absolute;top:3px;right:3px;z-index:5;background:#556;color:#fff;font:11px/1.3 -apple-system,sans-serif;padding:2px 6px;border-radius:4px;pointer-events:none;max-width:75%;text-align:right}
+        [data-asl-kind="new"]{outline-color:#3a3}[data-asl-kind="new"]::after{background:#274}
+        [data-asl-kind="had"]{outline-color:#47a}[data-asl-kind="had"]::after{background:#358}
+        [data-asl-kind="seen"]{outline-color:#b82}[data-asl-kind="seen"]::after{background:#850}
         .asl-crawl-banner{position:fixed;top:0;left:0;right:0;z-index:100001;background:#c22;color:#fff;padding:10px 20px;font:14px -apple-system,sans-serif;display:flex;justify-content:space-between;align-items:center}
         .asl-crawl-banner button{background:#fff;color:#c22;border:none;padding:6px 16px;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px}
         .asl-batch-divider{padding:6px 12px;margin:10px 0 6px;font-size:11px;font-weight:600;color:#c22;text-transform:uppercase;letter-spacing:.5px;border-top:1px solid #333;border-bottom:1px solid #333;background:#16213e;text-align:center}
@@ -806,6 +817,7 @@
                     <button class="asl-b" id="asl-import">Import CSV for Dedup</button>
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
+                    <button class="asl-b" id="asl-seen-forget" style="display:none;background:#853;color:#fff">Let those people be found again</button>
                     <div class="sec">Requests, lockouts and rests</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">This tool counts everything it sends to FetLife and stops by itself at the ceiling chosen here, then carries on when there is room. After a lockout it sends nothing until the lockout has ended and it has rested at least as long again.</p>
                     <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px">
@@ -837,7 +849,7 @@
                 panel.querySelectorAll('.asl-tab').forEach(x => x.classList.remove('on'));
                 b.classList.add('on');
                 document.getElementById('asl-t-' + b.dataset.t).classList.add('on');
-                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); renderBrake(); }
+                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); renderBrake(); updateSeenCount(); }
             });
         });
 
@@ -875,6 +887,7 @@
         document.getElementById('asl-clear').addEventListener('click', clearResults);
         document.getElementById('asl-shapes-copy').addEventListener('click', copyShapes);
         document.getElementById('asl-brake-release').addEventListener('click', releaseHold);
+        document.getElementById('asl-seen-forget').addEventListener('click', forgetSeenOnly);
         document.getElementById('asl-cap-level').addEventListener('change', function() {
             setCapLevel(this.value);
             renderBrake();
@@ -1493,9 +1506,10 @@
     // people, on a tab already growing a card at a time. Counted, not timed.
     async function harvestCards(cards, s, known, countScanned) {
         const profiles = [];
+        const cardOf = new Map();
         for (const card of cards) {
             const p = parseCard(card);
-            if (p) profiles.push(p);
+            if (p) { profiles.push(p); cardOf.set(p, card); }
         }
         if (!profiles.length) return { profiles, added: 0 };
 
@@ -1507,12 +1521,16 @@
         for (const p of profiles) {
             if (countScanned !== false) s.scanned++;
             const miss = filterMiss(p, s.params);
-            if (countScanned !== false && (miss || existing.has(p.nickname) || seen.has(p.nickname))) {
+            const kind = miss || (existing.has(p.nickname) ? 'had' : seen.has(p.nickname) ? 'seen' : 'new');
+            tagCard(cardOf.get(p), kind, tagWords(kind, p, s.params));
+            if (countScanned !== false && kind !== 'new') {
                 const t = s.tally || (s.tally = {});
-                const k = miss || (existing.has(p.nickname) ? 'had' : 'seen');
-                t[k] = (t[k] || 0) + 1;
+                t[kind] = (t[kind] || 0) + 1;
+                if (kind === 'noage' && !s.sample) {
+                    s.sample = cardOf.get(p).textContent.replace(/\s+/g, ' ').trim().split(p.nickname).join('NAME').slice(0, 160);
+                }
             }
-            if (!miss && !existing.has(p.nickname) && !seen.has(p.nickname)) {
+            if (kind === 'new') {
                 p.batch = s.batch;
                 p.batchPages = s.startPage + '-' + s.endPage;
                 p.foundAt = now + idx++;   // preserve the order they appeared in
@@ -1790,6 +1808,8 @@
     // one, which is how this always worked.
     async function runCrawl() {
         const taken = new Set();   // nicknames already harvested from this page
+        const firstSeen = new Map();   // when each card was first on the page
+        const wasUnready = new Set();  // cards met before FetLife had drawn them
         let firstBatch = true;     // the batch the page arrived with
         let misses = 0;            // quiet waits in a row on a list that grows
         let empties = 0;           // looks in a row that found no profiles at all
@@ -1886,7 +1906,34 @@
             empties = 0;
 
             const fresh = all.filter(c => !taken.has(c.getAttribute('data-member-card')));
+            // Nothing is read until every card on the page can be - or has
+            // had its time. Read early, a person is "no age" and gone.
+            const nowT = Date.now();
+            let unready = 0;
+            for (const c of fresh) {
+                const nick = c.getAttribute('data-member-card');
+                if (!firstSeen.has(nick)) firstSeen.set(nick, nowT);
+                if (!c.getClientRects().length) continue;          // not drawn at all: not waited for
+                const p = parseCard(c);
+                if (p && p.age !== null) continue;
+                wasUnready.add(nick);
+                if (nowT - firstSeen.get(nick) < READY_WAIT_MS) unready++;
+            }
+            if (unready) { await sleep(250); continue; }
             for (const c of fresh) taken.add(c.getAttribute('data-member-card'));
+            if (wasUnready.size) {
+                // How many were saved by waiting: the count that says whether
+                // this was what went wrong.
+                let late = 0;
+                for (const c of fresh) {
+                    const nick = c.getAttribute('data-member-card');
+                    if (!wasUnready.has(nick)) continue;
+                    wasUnready.delete(nick);
+                    const p = parseCard(c);
+                    if (p && p.age !== null) late++;
+                }
+                if (late) { const t = s.tally || (s.tally = {}); t.late = (t.late || 0) + late; }
+            }
 
             if (fresh.length) {
                 // After a reload a scrolling list starts again from the top.
@@ -2078,7 +2125,7 @@
         prog.lastPageCrawled = pageNum;
         saveProgress(prog);
         if (s.fromQueue && queueAdvance(s, why, short)) return;
-        rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {}, why: why || '' });
+        rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {}, why: why || '', sample: s.sample || '' });
         if (why) endBanner('Search finished: ' + why + ' ' + tallyText(s.scanned, s.added, s.tally), '#357');
         else removeCrawlBanner();
         onPhase1Complete(s);
@@ -2211,7 +2258,7 @@
     function updateCrawlBanner(s, totalMatches, pageNum, onPage) {
         const el = document.getElementById('asl-banner-text');
         if (el) {
-            el.textContent = `${placePrefix(s)}ASL Search ${s.batch || ''} — Load ${s.loads || 0} of ${s.loadsWanted || '?'} (${onPage || 0} profiles on this page) — ${totalMatches} matches / ${s.scanned} scanned — ${s.requests || 0} requests to FetLife...`;
+            el.textContent = `${placePrefix(s)}ASL Search ${s.batch || ''} - Load ${s.loads || 0} of ${s.loadsWanted || '?'} - ${tallyText(s.scanned, s.added, s.tally)} ${totalMatches} in your results in all - ${s.requests || 0} requests to FetLife...`;
         }
     }
 
@@ -2226,6 +2273,7 @@
         saveProgress(prog);
         console.warn('[ASL]', message);
         if (s.fromQueue && queueAdvance(s, message, true)) return;
+        rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {}, note: message, sample: s.sample || '' });
         endBanner(message, '#8a2');
         setStatus(message);
         loadAndDisplayResults();
@@ -2275,6 +2323,10 @@
         renderPlaces();
         const s = getSavedState();
         if (s) {
+            if (s.active && s.scanned) {
+                rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {},
+                                 note: 'You stopped it before the end.', sample: s.sample || '' });
+            }
             s.active = false;
             saveState(s);
             const prog = getProgress();
@@ -4458,7 +4510,7 @@
     // two new people out of a whole town could not say what happened to the
     // rest - 2026-12-21.)
     function filterMiss(p, params) {
-        if (p.age === null) return 'age';
+        if (p.age === null) return 'noage';
         if (p.age < params.ageMin || p.age > params.ageMax) return 'age';
 
         if (params.genders.length > 0 && params.genders.length < GENDERS.length) {
@@ -4489,13 +4541,15 @@
         if (t.had) bits.push(n(t.had) + ' already in your results from an earlier search');
         if (t.seen) bits.push(n(t.seen) + ' found before and since cleared or removed (still on the already-seen list)');
         const why = [];
+        if (t.noage) why.push(n(t.noage) + ' with no age the tool could read');
         if (t.age) why.push(n(t.age) + ' by age');
         if (t.gender) why.push(n(t.gender) + ' by sex');
         if (t.role) why.push(n(t.role) + ' by role');
         if (t.place) why.push(n(t.place) + ' by the "Location contains" box');
-        const miss = (t.age || 0) + (t.gender || 0) + (t.role || 0) + (t.place || 0);
+        const miss = (t.noage || 0) + (t.age || 0) + (t.gender || 0) + (t.role || 0) + (t.place || 0);
         if (miss) bits.push(n(miss) + ' not what you asked for (' + why.join(', ') + ')');
-        return 'Of ' + n(scanned) + ' people looked at: ' + bits.join('; ') + '.';
+        return 'Of ' + n(scanned) + ' people looked at: ' + bits.join('; ') + '.' +
+            (t.late ? ' (' + n(t.late) + ' of them could only be read after FetLife finished drawing their card.)' : '');
     }
     function addTally(a, b) {
         const out = Object.assign({}, a || {});
@@ -4512,7 +4566,30 @@
         try { x = JSON.parse(localStorage.getItem(LAST_SEARCH_KEY) || 'null'); } catch (e) {}
         if (!plainObject(x) || !x.at) return '';
         return 'Last search' + (x.place ? ' (' + x.place + ')' : '') + ', ' + clock(x.at) + '. ' +
-            tallyText(x.scanned, x.added, x.tally) + (x.why ? ' It ended because ' + x.why : '');
+            tallyText(x.scanned, x.added, x.tally) + (x.why ? ' It ended because ' + x.why : x.note ? ' ' + x.note : '') +
+            (x.sample ? ' A card with no readable age read: "' + x.sample + '"' : '');
+    }
+    // Why a person on FetLife's list was or was not taken, drawn on their own
+    // card, so it can be checked against the person by looking. A tag is two
+    // attributes and a stylesheet rule: nothing is added inside the card, so
+    // its text reads the same afterwards.
+    function tagWords(kind, p, params) {
+        if (kind === 'new') return 'NEW - added';
+        if (kind === 'had') return 'already in your results';
+        if (kind === 'seen') return 'found before, since cleared';
+        if (kind === 'noage') return 'no age shown';
+        if (kind === 'age') return 'age ' + p.age + ' - you asked for ' + params.ageMin + ' to ' + params.ageMax;
+        if (kind === 'gender') return 'sex ' + (p.genderCode || 'not shown') + ' - not one you ticked';
+        if (kind === 'role') return 'role ' + (p.role || 'not shown') + ' - not one you ticked';
+        if (kind === 'place') return 'not in "' + params.locFilter + '"';
+        return kind;
+    }
+    function tagCard(card, kind, words) {
+        try {
+            if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
+            card.setAttribute('data-asl-kind', kind);
+            card.setAttribute('data-asl-tag', words);
+        } catch (e) { /* a card that cannot be tagged is still counted */ }
     }
     function renderLastSearch() {
         const el = document.getElementById('asl-last-search');
@@ -5506,8 +5583,41 @@
     async function updateSeenCount() {
         const el = document.getElementById('asl-seen-count');
         if (!el) return;
-        const count = await dbGetSeenCount();
-        el.textContent = count > 0 ? count + ' previously seen profiles (will be skipped)' : '';
+        // The seen list is why a search passes somebody over without saying
+        // so: a name stays on it after its person is cleared or removed from
+        // the results, and a search skips every name on it. How many such
+        // names there are is the first thing to know when a search of a whole
+        // town finds nobody new.
+        const [seen, have] = await Promise.all([dbGetSeenNicknames(), dbGetNicknames()]);
+        let only = 0;
+        for (const n of seen) if (!have.has(n)) only++;
+        const f = x => x.toLocaleString('en-US');
+        el.textContent = 'Your results hold ' + f(have.size) + ' people. A search passes over every one of them, and ' +
+            (only ? 'also over ' + f(only) + ' more who are NOT in your results: people found before and since cleared or removed, or names brought in with "Import CSV for Dedup".'
+                  : 'nobody else.');
+        const btn = document.getElementById('asl-seen-forget');
+        if (btn) btn.style.display = only ? 'block' : 'none';
+    }
+    async function dbRemoveSeen(names) {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(SEEN_STORE, 'readwrite');
+            const store = tx.objectStore(SEEN_STORE);
+            for (const n of names) store.delete(n);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+    async function forgetSeenOnly() {
+        const [seen, have] = await Promise.all([dbGetSeenNicknames(), dbGetNicknames()]);
+        const only = [...seen].filter(n => !have.has(n));
+        if (!only.length) return;
+        if (!confirm(only.length.toLocaleString('en-US') + ' people are passed over by every search although they are not in your results.\n\n' +
+                     'They are people you found before and then cleared or removed, or names from a CSV you imported so they would be skipped.\n\n' +
+                     'Press OK and the next search that comes across them adds them as new. Nothing is sent to FetLife now, and nobody in your results is touched.')) return;
+        await dbRemoveSeen(only);
+        setStatus(only.length.toLocaleString('en-US') + ' people can be found again by the next search.');
+        updateSeenCount();
     }
 
     // =====================

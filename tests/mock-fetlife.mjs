@@ -178,10 +178,16 @@ export function infiniteKinkstersPage(mode = 'scroll') {
         for (const p of next) {
           const d = document.createElement('div');
           d.setAttribute('data-member-card', p.nick);
-          d.innerHTML = '<a href="/' + p.nick + '"><img src="' + p.pic + '" alt=""></a>' +
+          const whole = '<a href="/' + p.nick + '"><img src="' + p.pic + '" alt=""></a>' +
                         '<a href="/' + p.nick + '">' + p.nick + '</a>' +
                         '<span>' + p.age + p.gender + ' ' + p.role + '</span>' +
                         '<a href="/p/united-states/arizona/' + p.city.toLowerCase() + '">' + p.city + '</a>';
+          // 'slowcards': the card's frame and name arrive first and the rest
+          // is filled in a moment later, as a page drawn by script does.
+          if ('${mode}' === 'slowcards') {
+            d.innerHTML = '<a href="/' + p.nick + '">' + p.nick + '</a><span>...</span>';
+            setTimeout(function () { d.innerHTML = whole; }, 1500);
+          } else d.innerHTML = whole;
           list.appendChild(d);
         }
       }

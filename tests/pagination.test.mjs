@@ -63,7 +63,7 @@ await ctx.route('**://*fetlife.com/**', async route => {
     const asked = parseInt(u.searchParams.get('page') || '1', 10);
     served.push(asked);
     // 'infinite' is FetLife as it is now: one page that grows as you scroll.
-    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky', counted: 'counted', throttled: 'throttled', refusing: 'refusing' };
+    const shapes = { infinite: 'scroll', showmore: 'button', mixed: 'mixed', container: 'container', flaky: 'flaky', counted: 'counted', throttled: 'throttled', refusing: 'refusing', slowcards: 'slowcards' };
     if (shapes[MODE])
       return route.fulfill({ status:200, contentType:'text/html',
         body:M.infiniteKinkstersPage(shapes[MODE]) });
@@ -528,6 +528,18 @@ async function runPlaces(names) {
 }
 
 // ---------------------------------------------------------------------------
+console.log('\nA CARD THAT IS STILL BEING DRAWN IS WAITED FOR, NOT READ AS "NO AGE"');
+{
+  // Until 9.22.1 a card was read the instant it appeared. One whose age had
+  // not been filled in yet was passed over for good: here, 16 people in 24.
+  const slow = await crawl('slowcards', 10);
+  ok('everyone on a list whose cards fill in late is still found', slow.stored === M.PROFILES.length,
+     slow.stored + ' of ' + M.PROFILES.length + ' stored: ' + slow.banner.slice(0, 160));
+  ok('and the search says how many it had to wait for', /\(1[0-9] of them could only be read after FetLife finished drawing their card\.\)/.test(slow.banner),
+     slow.banner.slice(0, 260));
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
 {
   // "It searched the whole town and found 2 new" has three different causes -
@@ -556,7 +568,16 @@ console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
       st = await page.evaluate(() => {
         const s = (() => { try { return JSON.parse(localStorage.getItem('asl_search_state') || '{}'); } catch (e) { return {}; } })();
         const b = document.getElementById('asl-crawl-banner');
-        return { active: !!s.active, started: s.scanned > 0, banner: b ? b.textContent : '',
+        const kinds = {};
+        let words = '';
+        document.querySelectorAll('[data-member-card][data-asl-kind]').forEach(c => {
+          if (!c.getClientRects().length) return;
+          const k = c.getAttribute('data-asl-kind'); kinds[k] = (kinds[k] || 0) + 1; words = c.getAttribute('data-asl-tag');
+        });
+        const any = document.querySelector('[data-member-card][data-asl-kind]');
+        return { active: !!s.active, started: s.scanned > 0, banner: b ? b.textContent : '', kinds, words,
+                 shown: any ? getComputedStyle(any, '::after').content : '',
+                 clean: any ? !/NEW - added|already in your results/.test(any.textContent) : false,
                  last: (document.getElementById('asl-last-search') || {}).textContent || '' };
       }).catch(() => null);
       if (st && !st.active && /Search finished/.test(st.banner)) break;
@@ -569,7 +590,10 @@ console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
   const S = m ? +m[1] : -1, A = m ? +m[2] : -1;
   ok('a first search says how many it looked at and how many were new', S > 0 && A > 0 && !/already in your results/.test(first.banner),
      first.banner.slice(0, 200));
+  ok('and every new person is marked NEW on their own card in the list', first.kinds.new === A && /NEW - added/.test(first.shown) && first.clean,
+     JSON.stringify(first.kinds) + ' ' + first.shown);
   const again = await search(18, 200);
+  ok('the second time each card says the person is already in the results', again.kinds.had === A && !again.kinds.new, JSON.stringify(again.kinds));
   ok('the same search again finds nobody new, and says they are already in the results',
      new RegExp('Of ' + S + ' people looked at: 0 new; ' + A + ' already in your results').test(again.banner), again.banner.slice(0, 220));
   ok('and the Search tab keeps that line after the banner is gone', /^Last search/.test(again.last) && /0 new; \d+ already in your results/.test(again.last),
@@ -585,7 +609,47 @@ console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
      new RegExp('0 new; ' + A + ' found before and since cleared or removed').test(cleared.banner), cleared.banner.slice(0, 220));
   const narrow = await search(99, 99);
   ok('and people who are not what was asked for are counted by which thing ruled them out',
-     new RegExp('0 new; ' + S + ' not what you asked for \\(' + S + ' by age\\)').test(narrow.banner), narrow.banner.slice(0, 220));
+     new RegExp('0 new; ' + S + ' not what you asked for \\(1 with no age the tool could read, ' + (S - 1) + ' by age\\)').test(narrow.banner), narrow.banner.slice(0, 220));
+  ok('each card says which thing ruled the person out', /^age \d+ - you asked for 99 to 99$/.test(narrow.words) && narrow.kinds.age >= A, narrow.words + ' ' + JSON.stringify(narrow.kinds));
+  // Stopped by hand part way: the line is still left behind.
+  await page.goto('https://fetlife.com/p/united-states/arizona/kinksters');
+  await page.waitForSelector('#asl-btn', { timeout: 15000 });
+  await page.evaluate(() => {
+    localStorage.removeItem('asl_search_state'); localStorage.removeItem('asl_last_search');
+    document.getElementById('asl').classList.add('open');
+    document.getElementById('asl-spd').value = '1'; document.getElementById('asl-mp').value = '500';
+    document.getElementById('asl-activity').value = '0';
+    document.getElementById('asl-amin').value = '18'; document.getElementById('asl-amax').value = '200';
+    document.getElementById('asl-go').click();
+  });
+  let live = '';
+  for (let i = 0; i < 40 && !/people looked at/.test(live); i++) {
+    await page.waitForTimeout(300);
+    live = await page.evaluate(() => (document.getElementById('asl-banner-text') || {}).textContent || '');
+  }
+  ok('while a search runs its banner already says where people are going', /Of \d+ people looked at: 0 new; \d+ found before and since cleared/.test(live), live.slice(0, 200));
+  await page.evaluate(() => document.getElementById('asl-banner-stop').click());
+  await page.waitForTimeout(800);
+  const stopped = await page.evaluate(() => (document.getElementById('asl-last-search') || {}).textContent || '');
+  ok('and a search stopped by hand leaves the same line behind', /^Last search.*people looked at.*You stopped it before the end/.test(stopped), stopped.slice(0, 220));
+  // Settings says how many people every search passes over, and can let the
+  // cleared ones be found again.
+  page.on('dialog', d => d.accept().catch(() => {}));
+  const seenLine = async () => {
+    await page.evaluate(() => document.querySelector('#asl-tabs button[data-t="settings"]').click());
+    await page.waitForTimeout(600);
+    return page.evaluate(() => ({ text: document.getElementById('asl-seen-count').textContent,
+                                  btn: document.getElementById('asl-seen-forget').style.display }));
+  };
+  let sl = await seenLine();
+  ok('Settings says how many people are skipped without being in the results',
+     new RegExp('Your results hold 0 people.*also over ' + A + ' more who are NOT in your results').test(sl.text) && sl.btn === 'block', JSON.stringify(sl));
+  await page.evaluate(() => document.getElementById('asl-seen-forget').click());
+  await page.waitForTimeout(800);
+  sl = await seenLine();
+  ok('and after "Let those people be found again" nobody is skipped that way', /Your results hold 0 people.*nobody else\./.test(sl.text) && sl.btn === 'none', JSON.stringify(sl));
+  const back = await search(18, 200);
+  ok('so the next search finds them as new', new RegExp('people looked at: ' + A + ' new').test(back.banner) && back.kinds.new === A, back.banner.slice(0, 200));
   await ctx.close();
 }
 
