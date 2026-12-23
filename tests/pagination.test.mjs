@@ -74,8 +74,11 @@ await ctx.route('**://*fetlife.com/**', async route => {
   return route.fulfill({ status:200, contentType:'text/html', body:'<html><body>ok</body></html>' });
 });
 await ctx.addInitScript({ content: WRAPPED });
+// Hooks for one test only, laid over the usual ones before the script reads them.
+if (EXTRA_HOOKS) await ctx.addInitScript({ content: `try { localStorage.setItem('asl_test_hooks', JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('asl_test_hooks') || '{}'), ${JSON.stringify(EXTRA_HOOKS)}))); } catch (e) {}` });
 return ctx;
 }
+let EXTRA_HOOKS = null;
 async function crawl(mode, loads) {
   MODE = mode; served = [];
   const ctx = await freshContext();
@@ -540,6 +543,27 @@ console.log('\nA CARD THAT IS STILL BEING DRAWN IS WAITED FOR, NOT READ AS "NO A
 }
 
 // ---------------------------------------------------------------------------
+console.log('\nTHE FINAL CHECK: EVERYBODY ON THE PAGE IS READ A SECOND TIME');
+{
+  // The first pass made to fail the old way (no waiting for a card to be
+  // drawn), so two thirds of the list is passed over as it arrives.
+  EXTRA_HOOKS = { readyWaitMs: 0 };
+  const lossy = await crawl('slowcards', 10);
+  EXTRA_HOOKS = null;
+  ok('people the first pass missed are found by the final check and added', lossy.stored === M.PROFILES.length,
+     lossy.stored + ' of ' + M.PROFILES.length + ' stored');
+  ok('and the search says how many that was', /Final check: all \d+ people on the page were read a second time, and 1[0-9] the first pass had missed were added/.test(lossy.banner),
+     lossy.banner.slice(-330));
+  const whole = await crawl('counted', 10);
+  ok('a search that missed nobody says so, and that it covered the list FetLife counts',
+     /Final check: all \d+ people on the page were read a second time, and nobody who fits what you asked for was missed\. FetLife says there are 24 people on this list\./.test(whole.banner),
+     whole.banner.slice(-300));
+  const part = await crawl('counted', 1);
+  ok('a search that stopped short says how many people on the list it never reached',
+     /FetLife says there are 24 people on this list, so \d+ of them were never reached\./.test(part.banner), part.banner.slice(-300));
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
 {
   // "It searched the whole town and found 2 new" has three different causes -
@@ -632,6 +656,12 @@ console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
   await page.waitForTimeout(800);
   const stopped = await page.evaluate(() => (document.getElementById('asl-last-search') || {}).textContent || '');
   ok('and a search stopped by hand leaves the same line behind', /^Last search.*people looked at.*You stopped it before the end/.test(stopped), stopped.slice(0, 220));
+  // Stop was pressed while the search was waiting for more people. Until
+  // 9.22.2 the list growing a moment later saved "running" back over it.
+  await page.waitForTimeout(4000);
+  const afterStop = await page.evaluate(() => { const st = JSON.parse(localStorage.getItem('asl_search_state') || '{}');
+    return { active: !!st.active, banner: !!document.getElementById('asl-banner-stop') }; });
+  ok('a search stopped by hand stays stopped when the list grows afterwards', afterStop.active === false && !afterStop.banner, JSON.stringify(afterStop));
   // Settings says how many people every search passes over, and can let the
   // cleared ones be found again.
   page.on('dialog', d => d.accept().catch(() => {}));
@@ -650,6 +680,17 @@ console.log('\nA SEARCH SAYS WHERE EVERYBODY IT LOOKED AT WENT');
   ok('and after "Let those people be found again" nobody is skipped that way', /Your results hold 0 people.*nobody else\./.test(sl.text) && sl.btn === 'none', JSON.stringify(sl));
   const back = await search(18, 200);
   ok('so the next search finds them as new', new RegExp('people looked at: ' + A + ' new').test(back.banner) && back.kinds.new === A, back.banner.slice(0, 200));
+  // The history a thin search is measured against, worked out from the results.
+  await page.evaluate(() => document.querySelector('#asl-tabs button[data-t="settings"]').click());
+  await page.waitForTimeout(1200);
+  const hist = await page.evaluate(() => document.getElementById('asl-history').textContent);
+  ok('Settings works the history out of the results: how many each search found, and each place',
+     new RegExp('Your results hold ' + A + ' people, found by 1 search').test(hist) && new RegExp('Search \\S+, [A-Z][a-z]{2} \\d+, \\d{4}: ' + A + ' new \\(').test(hist) &&
+     /By place: people in your results/.test(hist), hist.slice(0, 400));
+  ok('and lists every search run, the ones that found nobody included',
+     /Every search run since version 9\.22\.2/.test(hist) && /looked at, 0 new, 0 already in your results, \d+ found before and cleared/.test(hist) &&
+     new RegExp('looked at, ' + A + ' new').test(hist), hist.slice(-700));
+  ok('with nobody\'s name in it', !M.PROFILES.some(p => hist.includes(p.nick)), hist.slice(0, 300));
   await ctx.close();
 }
 

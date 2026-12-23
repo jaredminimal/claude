@@ -1,7 +1,7 @@
 # FetLife ASL Search — session handoff
 
 Written 2026-09-19, updated 2026-09-20. Everything below is the state at
-script version **9.22.1**, working tree clean and pushed.
+script version **9.22.2**, working tree clean and pushed.
 
 ---
 
@@ -1114,6 +1114,40 @@ The other explanation, also unconfirmed: this computer's library already holds
 the people at the top of those lists. On the temporary computer the library was
 empty, so every search there found hundreds - which is what "not possible"
 is being measured against.
+
+### 7.25 A final check, coverage, and the history (v9.22.2, 2026-12-23)
+
+Three cities in a row (Scottsdale 2 new, Glendale 0 of 1,160, Gilbert 1 of
+about 1,000) where the user expects 30 to 40 each, and more than usual after
+a gap. The user asked for the data to be checked against the history and for
+a way to be SURE nobody is missed. FetLife cannot be searched from here, and
+the library is on the user's computer, so both checks run in the panel:
+
+- `finalCheck(s)`: when a search ends (and before a page turn, and when it is
+  stopped by hand) every drawn card on the page is read a second time against
+  the stored results and seen list. Anyone who fits and is in neither is added
+  through `harvestCards` and counted as `caught`. The end line says "Final
+  check: all N people on the page were read a second time, and nobody who fits
+  what you asked for was missed" or how many were added.
+- Coverage: `listTotal()` is kept as `tally.listTotal`, and the line says how
+  many people on FetLife's own count were never reached. NOTE all three
+  searches ended near 1,000 people while the load limit defaults to 500 loads
+  (about 10,000): if the list itself stops near 1,000, the tool is being shown
+  the same top of each list every time. Unconfirmed; the coverage figure and
+  the end reason will say.
+- Settings > "Search history" (`historyLines`): from the results themselves
+  (`batch`, `foundAt`, `location`), new people per search and per place over
+  time; and `asl_search_log`, every search run from now on, including those
+  that found nobody. Counts and place names only. "Copy this list" carries
+  the fuller version and is now always shown.
+- What none of this can see: people FetLife's list never showed.
+- Found on the way: **Stop could be undone.** The search loop keeps its own
+  copy of the state and saved it back (`s.grew = true; saveState(s)`) when the
+  list grew after a wait, "running" and all, so a Stop pressed during that
+  wait was reversed a moment later. Every search now carries a `run` id and
+  `saveState` will not write "running" over a stored state of the same run
+  that has been stopped. This is likely the older "I press Stop Search and
+  nothing happens" as well.
 
 ---
 

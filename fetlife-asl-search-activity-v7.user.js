@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           FetLife ASL Search + Activity Filter
-// @version        9.22.1
+// @version        9.22.2
 // @namespace      https://github.com/jaredminimal/fetlife-asl-search
 // @description    Search FetLife profiles by age, sex, location, role — then filter by recent activity. Two-phase crawl with CSV export.
 // @match          https://fetlife.com/*
@@ -818,6 +818,9 @@
                     <input type="file" id="asl-import-file" accept=".csv" style="display:none">
                     <div id="asl-seen-count"></div>
                     <button class="asl-b" id="asl-seen-forget" style="display:none;background:#853;color:#fff">Let those people be found again</button>
+                    <div class="sec">Search history</div>
+                    <p style="font-size:12px;color:#999;margin:0 0 6px">Worked out from your own results on this computer: how many new people each search found, and what each place has given over time. This is what a search that finds very few should be measured against. No names are in it and nothing is sent to FetLife.</p>
+                    <div id="asl-history" style="font-size:11px;color:#9ab;white-space:pre-wrap;line-height:1.5;max-height:260px;overflow-y:auto"></div>
                     <div class="sec">Requests, lockouts and rests</div>
                     <p style="font-size:12px;color:#999;margin:0 0 6px">This tool counts everything it sends to FetLife and stops by itself at the ceiling chosen here, then carries on when there is room. After a lockout it sends nothing until the lockout has ended and it has rested at least as long again.</p>
                     <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px">
@@ -849,7 +852,7 @@
                 panel.querySelectorAll('.asl-tab').forEach(x => x.classList.remove('on'));
                 b.classList.add('on');
                 document.getElementById('asl-t-' + b.dataset.t).classList.add('on');
-                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); renderBrake(); updateSeenCount(); }
+                if (b.dataset.t === 'settings') { renderShapes(); renderWatch(); renderBrake(); updateSeenCount(); renderHistory(); }
             });
         });
 
@@ -1052,9 +1055,20 @@
     }
 
     function saveState(s) {
+        // A search that has been stopped stays stopped. The search's own loop
+        // holds a copy of its state from before the stop, and used to save it
+        // back - "running" and all - when the list next grew, so a Stop
+        // pressed while it was waiting for more people was undone a moment
+        // later (found 2026-12-23). `run` names one search from start to end.
+        if (s && s.active && s.run) {
+            let live = null;
+            try { live = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { /* unreadable: nothing to respect */ }
+            if (live && live.run === s.run && live.active === false) s.active = false;
+        }
         if (s && s.active) s.touched = Date.now();
         localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
     }
+    const newRun = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const freshlyRunning = x => !!(x && x.active && Date.now() - (x.touched || 0) < RESUME_MS);
     // Take the "running" mark off a search and a run through the places, in
     // storage, so no page - this one or one opened next week - resumes them.
@@ -1315,6 +1329,7 @@
         if (q.unopened) { q.unopened = 0; saveQueue(q); }
         const place = q.places[q.index];
         const state = {
+            run: newRun(),
             baseURL: kinkstersUrl(place), params: q.params, currentPage: 1, startPage: 1,
             endPage: q.loadsWanted, batch: q.batch, scanned: 0, added: 0, loads: 0,
             loadsWanted: q.loadsWanted, active: true, fromQueue: true, placeName: place.name,
@@ -1438,6 +1453,7 @@
         const endPage = startPage + pagesToSearch - 1;
 
         const searchState = {
+            run: newRun(),
             baseURL: baseURL,
             params: params,
             currentPage: startPage,
@@ -2095,6 +2111,7 @@
             // It never grew, so try it as a list that pages - and remember
             // what the scrolling saw, in case the page turn fails as well.
             s.growNote = grown.note;
+            await finalCheck(s);
             s.turning = true;
             const nextURL = nextPageHref(pageNum + 1) ||
                             (s.baseURL + '?page=' + (pageNum + 1));
@@ -2113,7 +2130,41 @@
     // asked for" and "FetLife stopped handing over more people" look identical
     // from the outside - the scrolling just stops - and only one of them is a
     // problem. The reason stays on screen in the banner until it is closed.
+    // THE FINAL CHECK (2026-12-23, after three cities gave one new person
+    // each). The search reads people as they arrive; this reads everybody
+    // still on the page a SECOND time, when the page has long finished
+    // drawing, straight against what is stored. Anyone who fits what was
+    // asked for and is in neither the results nor the seen list was missed by
+    // the first pass, whatever the reason - and is added here. It also notes
+    // how many people FetLife says the list holds, so a search that covered a
+    // tenth of a town says so. Nothing is sent to FetLife for any of it but a
+    // missed person's picture.
+    async function finalCheck(s) {
+        try {
+            if (!s || !s.params) return;
+            const cards = [...memberCards()].filter(c => c.getClientRects().length);
+            if (!cards.length) return;
+            const known = { existing: await dbGetNicknames(), seen: await dbGetSeenNicknames() };
+            const missed = cards.filter(c => {
+                const p = parseCard(c);
+                return p && !filterMiss(p, s.params) && !known.existing.has(p.nickname) && !known.seen.has(p.nickname);
+            });
+            const t = s.tally || (s.tally = {});
+            t.checked = (t.checked || 0) + cards.length;
+            if (missed.length) {
+                const r = await harvestCards(missed, s, known, false);
+                s.added = (s.added || 0) + r.added;
+                t.caught = (t.caught || 0) + r.added;
+            }
+            const total = listTotal();
+            if (total !== null) t.listTotal = (t.listTotal || 0) + total;
+        } catch (e) {
+            console.error('[ASL] final check failed:', e);
+        }
+    }
+
     async function finishCrawl(s, pageNum, why, short) {
+        await finalCheck(s);
         if (why && s.refusals) {
             why += ' FetLife refused ' + s.refusals + ' request' + (s.refusals === 1 ? '' : 's') +
                    ' for going too fast along the way, and the search slowed down each time.';
@@ -2323,15 +2374,20 @@
         renderPlaces();
         const s = getSavedState();
         if (s) {
-            if (s.active && s.scanned) {
-                rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {},
-                                 note: 'You stopped it before the end.', sample: s.sample || '' });
-            }
+            const wasRunning = s.active && s.scanned;
+            // Stopped FIRST, in storage, before anything is waited for: the
+            // search's own loop reads this and must find it already off.
             s.active = false;
             saveState(s);
             const prog = getProgress();
             prog.lastPageCrawled = getCurrentPageNumber();
             saveProgress(prog);
+            if (wasRunning) {
+                await finalCheck(s);
+                saveState(s);
+                rememberSearch({ place: s.placeName || '', scanned: s.scanned || 0, added: s.added || 0, tally: s.tally || {},
+                                 note: 'You stopped it before the end.', sample: s.sample || '' });
+            }
         }
         removeCrawlBanner();
         console.log('[ASL] Search stopped by user.');
@@ -2910,7 +2966,7 @@
         const all = getShapes();
         const keys = Object.keys(all).sort((a, b) => all[b].n - all[a].n);
         const btn = document.getElementById('asl-shapes-copy');
-        if (btn) btn.style.display = keys.length ? 'block' : 'none';
+        if (btn) btn.style.display = 'block';
         if (!keys.length) {
             box.textContent = 'Nothing noted yet. This fills in by itself while a search runs.';
             return;
@@ -2920,7 +2976,8 @@
             (keys.length > 8 ? '\n...and ' + (keys.length - 8) + ' more (the copy has them all)' : '');
     }
     async function copyShapes() {
-        const text = shapesReport();
+        let text = shapesReport();
+        try { text += '\n\nSearch history\n' + (await historyLines(true)).join('\n'); } catch (e) { /* the rest is still worth copying */ }
         const say = msg => { const b = document.getElementById('asl-shapes-copy'); if (b) { b.textContent = msg; setTimeout(() => { b.textContent = 'Copy this list'; }, 4000); } };
         try {
             await navigator.clipboard.writeText(text);
@@ -4549,7 +4606,12 @@
         const miss = (t.noage || 0) + (t.age || 0) + (t.gender || 0) + (t.role || 0) + (t.place || 0);
         if (miss) bits.push(n(miss) + ' not what you asked for (' + why.join(', ') + ')');
         return 'Of ' + n(scanned) + ' people looked at: ' + bits.join('; ') + '.' +
-            (t.late ? ' (' + n(t.late) + ' of them could only be read after FetLife finished drawing their card.)' : '');
+            (t.late ? ' (' + n(t.late) + ' of them could only be read after FetLife finished drawing their card.)' : '') +
+            (t.checked ? ' Final check: all ' + n(t.checked) + ' people on the page were read a second time, and ' +
+                (t.caught ? n(t.caught) + ' the first pass had missed ' + (t.caught === 1 ? 'was' : 'were') + ' added (counted in the new above).'
+                          : 'nobody who fits what you asked for was missed.') : '') +
+            (t.listTotal ? ' FetLife says there are ' + n(t.listTotal) + ' people on this list' +
+                (scanned < t.listTotal * 0.95 ? ', so ' + n(t.listTotal - scanned) + ' of them were never reached.' : '.') : '');
     }
     function addTally(a, b) {
         const out = Object.assign({}, a || {});
@@ -4557,9 +4619,79 @@
         return out;
     }
     const LAST_SEARCH_KEY = 'asl_last_search';
+    const SEARCH_LOG_KEY = 'asl_search_log';
     function rememberSearch(x) {
         try { localStorage.setItem(LAST_SEARCH_KEY, JSON.stringify(Object.assign({ at: Date.now() }, x))); } catch (e) {}
+        // The results only remember searches that FOUND somebody. This keeps
+        // the ones that found nobody too - counts only, never a name.
+        try {
+            const t = x.tally || {};
+            const log = JSON.parse(localStorage.getItem(SEARCH_LOG_KEY) || '[]');
+            log.push({ at: Date.now(), place: x.place || '', scanned: x.scanned || 0, added: x.added || 0, had: t.had || 0, seen: t.seen || 0,
+                       miss: (t.noage || 0) + (t.age || 0) + (t.gender || 0) + (t.role || 0) + (t.place || 0), noage: t.noage || 0, late: t.late || 0,
+                       end: String(x.why || x.note || '').slice(0, 90) });
+            localStorage.setItem(SEARCH_LOG_KEY, JSON.stringify(log.slice(-80)));
+        } catch (e) {}
         renderLastSearch();
+    }
+    // The history a thin search is measured against, read out of the results
+    // themselves: every person carries the search that found them, when, and
+    // where they live. Counts and place names only.
+    async function historyLines(full) {
+        const all = await dbGetAllResults();
+        const f = x => (x || 0).toLocaleString('en-US');
+        const day = t => t ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'date not kept';
+        const lines = [];
+        const searches = new Map();     // batch -> { n, at, places }
+        const places = new Map();       // place -> { n, by: Map(batch -> n) }
+        for (const p of all) {
+            const b = p.batch == null ? '?' : String(p.batch);
+            const t = timeOf(p.foundAt);
+            const where = String(p.location || 'no place shown').slice(0, 48);
+            let s = searches.get(b);
+            if (!s) { s = { b, n: 0, at: 0, places: new Map() }; searches.set(b, s); }
+            s.n++; if (t && (!s.at || t < s.at)) s.at = t;
+            s.places.set(where, (s.places.get(where) || 0) + 1);
+            let pl = places.get(where);
+            if (!pl) { pl = { where, n: 0, by: new Map() }; places.set(where, pl); }
+            pl.n++; pl.by.set(b, (pl.by.get(b) || 0) + 1);
+        }
+        const order = [...searches.values()].sort((a, b) => (b.at - a.at) || (parseFloat(b.b) || 0) - (parseFloat(a.b) || 0));
+        lines.push('Your results hold ' + f(all.length) + ' people, found by ' + f(order.length) + ' search' + (order.length === 1 ? '' : 'es') + '.');
+        if (order.length) {
+            const counts = order.map(s => s.n).sort((a, b) => a - b);
+            lines.push('A search that found anyone found ' + f(counts[Math.floor(counts.length / 2)]) + ' in the middle case (fewest ' + f(counts[0]) + ', most ' + f(counts[counts.length - 1]) + ').');
+            lines.push('', 'New people found, search by search, newest first:');
+            for (const s of order.slice(0, full ? 60 : 15)) {
+                const top = [...s.places.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([w, n]) => w + ' ' + n).join(', ');
+                lines.push('Search ' + s.b + ', ' + day(s.at) + ': ' + f(s.n) + ' new (' + top + (s.places.size > 3 ? ', and ' + (s.places.size - 3) + ' more places' : '') + ')');
+            }
+            if (order.length > (full ? 60 : 15)) lines.push('...and ' + (order.length - (full ? 60 : 15)) + ' earlier searches' + (full ? '' : ' (the copy has more)') + '.');
+            lines.push('', 'By place: people in your results, then what each search added there, newest first:');
+            const byPlace = [...places.values()].sort((a, b) => b.n - a.n);
+            for (const pl of byPlace.slice(0, full ? 60 : 12)) {
+                const runs = [...pl.by.entries()].map(([b, n]) => ({ n, at: (searches.get(b) || {}).at || 0 })).sort((a, b) => b.at - a.at);
+                lines.push(pl.where + ': ' + f(pl.n) + ' - ' + runs.slice(0, 8).map(r => day(r.at) + ': ' + r.n).join('; ') + (runs.length > 8 ? '; and ' + (runs.length - 8) + ' earlier' : ''));
+            }
+            if (byPlace.length > (full ? 60 : 12)) lines.push('...and ' + (byPlace.length - (full ? 60 : 12)) + ' more places' + (full ? '' : ' (the copy has more)') + '.');
+        }
+        let log = [];
+        try { log = JSON.parse(localStorage.getItem(SEARCH_LOG_KEY) || '[]'); } catch (e) {}
+        if (Array.isArray(log) && log.length) {
+            lines.push('', 'Every search run since version 9.22.2, including those that found nobody, newest first:');
+            for (const x of log.slice().reverse().slice(0, full ? 80 : 12)) {
+                lines.push(clock(x.at) + (x.place ? ', ' + x.place : '') + ': ' + f(x.scanned) + ' looked at, ' + f(x.added) + ' new, ' + f(x.had) + ' already in your results, ' +
+                    f(x.seen) + ' found before and cleared, ' + f(x.miss) + ' not what you asked for' + (x.noage ? ' (' + f(x.noage) + ' with no readable age)' : '') +
+                    (x.late ? ', ' + f(x.late) + ' read late' : '') + (x.end ? '. ' + x.end : ''));
+            }
+        }
+        return lines;
+    }
+    async function renderHistory() {
+        const box = document.getElementById('asl-history');
+        if (!box) return;
+        try { box.textContent = (await historyLines(false)).join('\n'); }
+        catch (e) { box.textContent = 'The history could not be worked out: ' + ((e && e.message) || e); }
     }
     function lastSearchText() {
         let x = null;
